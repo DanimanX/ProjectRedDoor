@@ -19,6 +19,19 @@ static f3_machine_t *G;
 static int g_enabled, g_verify;
 
 /* ---------------------------------------------------------------- journal */
+/* The table entry whose translation is running, so a traced RAM write can name it. The entry
+   type lives in rg_native_table.h (included above). */
+static const rd_native_entry_t *g_current;
+
+/* RD_WTRACE is shared with the machine (src/machine/f3.c); this only avoids the call when it
+   is not enabled. */
+void f3_wtrace_byte(uint32_t a, uint8_t v, const char *writer);
+static int wtrace_needed(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("RD_WTRACE") != NULL;
+    return on;
+}
+
 typedef struct { uint32_t addr; uint8_t old; } jent_t;
 static jent_t *jbuf; static size_t jn, jcap;
 static int jactive, jmmio;
@@ -42,6 +55,19 @@ static void jlog(uint32_t a, uint8_t old) {
 static int value_region(uint32_t a) {
     return (a >= 0xC00000u && a < 0xC00800u) || (a >= 0x660000u && a < 0x660020u);
 }
+/* RD_WATCH="start-end" also covers the native path, which writes RAM through a pointer
+   instead of the bus. Kept separate from the machine's own switch so the two paths can be
+   traced in one run. */
+static int watch_trace(uint32_t a) {
+    static int on = -1;
+    static uint32_t lo = 0, hi = 0;
+    if (on < 0) {
+        const char *e = getenv("RD_WATCH");
+        on = (e && sscanf(e, "%x-%x", &lo, &hi) == 2);
+    }
+    return on && a >= lo && a <= hi;
+}
+
 static void jrollback(void) {
     while (jn) { jent_t e = jbuf[--jn]; uint8_t *p = f3_ram_ptr(G, e.addr); if (p) *p = e.old; }
 }
@@ -53,7 +79,24 @@ void rd_nb_wr8(uint32_t a, uint8_t v) {
     a &= 0xFFFFFF;
     if (a < 0x200000) return;                                   /* ROM */
     uint8_t *p = f3_ram_ptr(G, a);
-    if (p) { if (jactive) jlog(a, *p); *p = v; return; }
+    if (p) {
+        if (wtrace_needed()) {
+            char w[16];
+            snprintf(w, sizeof w, "%06X", (unsigned)(g_current ? g_current->addr : 0u));
+            f3_wtrace_byte(a, v, w);
+        }
+        if (watch_trace(a)) {
+            /* PC and A5 here are the ones of the *caller*: a native call runs the translation without
+               touching the emulated registers. The entry address is the useful piece of information. */
+            const rd_native_entry_t *cur = g_current;
+            fprintf(stderr, "W(native) %06X=%02X entry=%06X caller_pc=%06X frame=%llu\n", a, v,
+                    cur ? cur->addr : 0u, (unsigned)m68k_get_reg(NULL, M68K_REG_PC),
+                    (unsigned long long)(G ? G->frame : 0));
+        }
+        if (jactive) jlog(a, *p);
+        *p = v;
+        return;
+    }
     if (jactive) jmmio++;
     if (suppress_mmio) {
         if (!value_region(a)) mw_push(&nmmio, &nmmio_n, &nmmio_cap, a, v);
@@ -242,6 +285,26 @@ int f3_native_verify_pending(void) { return V.active; }
 
 /* ---------------------------------------------------------------- the hook */
 static int trace;                              /* RD_NATIVE_TRACE: log every verified call */
+
+static uint32_t *trace_count;                  /* RD_CALLTRACE: per-entry visit counts */
+static FILE *trace_file;
+/* RD_PCTRACE_FRAME=N: inside frame N only, log every translated entry in execution order,
+   with the ROM PC the CPU was at (which is the entry itself unless the frame was resumed). */
+static long long pc_trace_frame = -1;
+static FILE *pc_trace_file;
+
+/* Counts a visit to a translated entry (see f3_native_trace_enable). */
+static void rd_trace_hook(unsigned pc) {
+    if (pc >= 0x200000) return;
+    if (!(hook_bits[pc >> 4] & (1u << ((pc >> 1) & 7)))) return;
+    unsigned idx = hook_idx[pc >> 1];
+    if (!idx) return;
+    trace_count[idx - 1]++;
+    if (pc_trace_file && G && (long long)G->frame == pc_trace_frame) {
+        static unsigned long seq;
+        fprintf(pc_trace_file, "%lu,%06X,%06X\n", seq++, pc, rd_native_table[idx - 1].addr);
+    }
+}
 static uint8_t dpram0[F3_DPRAM_SIZE];          /* verify: the sound mailbox before a trial call */
 static uint32_t vc0[8];                        /* verify: the video control words before a trial call */
 static uint8_t post_dpram[F3_DPRAM_SIZE];      /* verify: the sound mailbox right after a trial call */
@@ -268,9 +331,32 @@ static void rd_hook(unsigned pc) {
 
     f3regs_t r; load_regs(&r);
     uint32_t sp0 = r.a[7];
+    /* RD_TRACE_ENTRY=ADDR: dump A4 and a few object fields before the call. */
+    {
+        static uint32_t te = 0; static int te_on = -1;
+        if (te_on < 0) { const char *e = getenv("RD_TRACE_ENTRY"); te_on = (e && (te = (uint32_t)strtoul(e, NULL, 16)) != 0); }
+        if (te_on && e->addr == te) {
+            uint32_t a4 = r.a[4];
+            fprintf(stderr, "ENTRY %06X frame=%llu a4=%06X a4+0=%04X a4+2=%04X a4+4=%04X a4+50=%04X a4+56=%08X\n",
+                    e->addr, (unsigned long long)(G ? G->frame : 0), a4,
+                    (unsigned)rd_nb_rd16(a4), (unsigned)rd_nb_rd16(a4 + 2),
+                    (unsigned)rd_nb_rd16(a4 + 4), (unsigned)rd_nb_rd16(a4 + 0x50),
+                    (unsigned)rd_nb_rd32(a4 + 0x56));
+        }
+    }
     if (g_verify) {
-        /* hot routines: the first 300 calls, then 1 in 256; the rest run in the interpreter untouched */
-        if (st->seen++ >= 300 && (st->seen & 255)) return;
+        /* hot routines: the first 300 calls, then 1 in 256; the rest run in the interpreter untouched.
+           RD_VERIFY_ALL=1 verifies every call (slow, used when a rare call is the suspect). */
+        static int verify_all = -1, verify_from = 0;
+        if (verify_all < 0) {
+            verify_all = getenv("RD_VERIFY_ALL") != NULL;
+            if (const char *e = getenv("RD_VERIFY_FROM")) verify_from = atoi(e);
+        }
+        /* RD_VERIFY_FROM=N: from frame N on, verify every call of every routine (the hot-call
+           sampling would otherwise skip the rare call that matters). */
+        st->seen++;
+        int focus = verify_from && G && (long long)G->frame >= verify_from;
+        if (!verify_all && !focus && st->seen > 300 && (st->seen & 255)) return;
         ram_pack(pre_ram);
         if (trace) fprintf(stderr, "verify start %06X %s\n", e->addr, e->name);
         const f3_eeprom_t eep0 = G->eeprom;
@@ -308,8 +394,16 @@ static void rd_hook(unsigned pc) {
         return;                                                                        /* interpreter does the call */
     }
     jn = 0; jactive = 1; jmmio = 0;
+    static int mmio_trace = -1;
+    if (mmio_trace < 0) mmio_trace = getenv("RD_MMIO_TRACE") != NULL;
+    size_t mmio_before = jmmio;
+    g_current = e;
     int rc = e->fn(g_fm, &r);
+    g_current = NULL;
     jactive = 0;
+    if (mmio_trace && jmmio > mmio_before && G->frame > 5000 && G->frame < 5200)
+        fprintf(stderr, "NATIVE-MMIO %s wrote %zu port bytes at frame %llu\n", e->name, jmmio - mmio_before,
+                (unsigned long long)G->frame);
     st->calls++; gst.calls++;
     if (rc != 0) {
         jrollback();
@@ -357,6 +451,48 @@ void f3_native_enable(f3_machine_t *m, int verify) {
 
 void f3_native_stats(f3_native_stats_t *out) { *out = gst; }
 
+/* ------------------------------------------------------- per-frame call trace
+ * RD_CALLTRACE=prefix: count how often each translated entry is reached per frame and write
+ * "frame,addr,count" lines to prefix.csv when the frame ends. It counts *PC visits*, so the
+ * interpreter-only build produces the same kind of data; comparing the two files shows a
+ * routine that the recompiled path enters more or fewer times than the interpreter does. */
+void f3_native_trace_enable(f3_machine_t *m) {
+    G = m;
+    if (!hook_idx) {
+        hook_idx = (uint16_t *)calloc(IDX_SIZE, sizeof(uint16_t));
+        hook_bits = (uint8_t *)calloc(IDX_SIZE / 8, 1);
+        for (unsigned i = 0; i < rd_native_count; i++) {
+            const rd_native_entry_t *e = &rd_native_table[i];
+            if (e->addr >= 0x200000) continue;
+            hook_idx[e->addr >> 1] = (uint16_t)(i + 1);
+            hook_bits[e->addr >> 4] |= (uint8_t)(1u << ((e->addr >> 1) & 7));
+        }
+    }
+    trace_count = (uint32_t *)calloc(rd_native_count + 1, sizeof *trace_count);
+    const char *path = getenv("RD_CALLTRACE");
+    char name[1024];
+    snprintf(name, sizeof name, "%s.csv", path);
+    trace_file = fopen(name, "w");
+    if (trace_file) fprintf(trace_file, "frame,addr,count\n");
+    if (const char *pf = getenv("RD_PCTRACE_FRAME")) {
+        pc_trace_frame = atoll(pf);
+        snprintf(name, sizeof name, "%s.pc", path);
+        pc_trace_file = fopen(name, "w");
+        if (pc_trace_file) fprintf(pc_trace_file, "seq,pc,addr\n");
+    }
+    m68k_set_instr_hook_callback(rd_trace_hook);
+}
+
+void f3_native_trace_frame(void) {
+    if (!trace_count) return;
+    if (!trace_file) return;
+    for (unsigned i = 0; i < rd_native_count; i++) {
+        if (!trace_count[i]) continue;
+        if (trace_file) fprintf(trace_file, "%llu,%06X,%u\n", (unsigned long long)G->frame, rd_native_table[i].addr, trace_count[i]);
+        trace_count[i] = 0;
+    }
+}
+
 void f3_native_report(void *file) {
     FILE *f = (FILE *)file;
     fprintf(f, "native: %u hooks, %llu calls, %llu bailouts (%llu after MMIO writes)", gst.hooked, gst.calls, gst.bailouts, gst.mmio_dirty_bailouts);
@@ -374,15 +510,27 @@ void f3_native_report(void *file) {
     }
 }
 
+/* A routine is admitted only if every call that ran natively matched the interpreter AND it
+ * does not bail out of the translation on most of its calls. A high bail rate means the
+ * translation only covers a corner of the ROM routine: the calls that do run natively are then
+ * unchecked in practice (verification of a routine that bails is a handful of samples at best),
+ * and the native half can have side effects the rollback does not undo. Elevator Action Returns'
+ * 0x0BE28A is the case that made this rule necessary: 203 of 204 calls bailed, it was written
+ * down as "clean", and its native path wrote 0xFFFF into the stage countdown. */
+#define BAIL_PERCENT_MAX 2
 int f3_native_profile_save(const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return -1;
-    fprintf(f, "# addr\tstatus\tavg_cycles\tverified\tmismatches\tname\n");
+    /* calls and bailouts are written too: the merge needs them to apply the same rule. */
+    fprintf(f, "# addr\tstatus\tavg_cycles\tverified\tmismatches\tname\tcalls\tbails\n");
     for (unsigned i = 0; i < rd_native_count; i++) {
         const estat_t *s = &est[i];
-        if (!s->verified) continue;
-        fprintf(f, "%06X\t%s\t%llu\t%llu\t%llu\t%s\n", rd_native_table[i].addr, s->mism ? "dirty" : "clean",
-                s->cycles / s->verified, s->verified, s->mism, rd_native_table[i].name);
+        if (!s->verified && !s->calls) continue;
+        int bails_out = s->calls && (s->bail * 100ull > s->calls * BAIL_PERCENT_MAX);
+        const char *status = (s->mism || bails_out) ? "dirty" : "clean";
+        unsigned long long avg = s->verified ? s->cycles / s->verified : 0;
+        fprintf(f, "%06X\t%s\t%llu\t%llu\t%llu\t%s\t%llu\t%llu\n", rd_native_table[i].addr, status,
+                avg, s->verified, s->mism, rd_native_table[i].name, s->calls, s->bail);
     }
     fclose(f);
     return 0;

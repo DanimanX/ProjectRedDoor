@@ -14,6 +14,8 @@ typedef struct {
 
 /* Install the instruction hook on the main CPU. Call after f3_init / m68k init. */
 void f3_native_enable(f3_machine_t *m, int verify);
+void f3_native_trace_enable(f3_machine_t *m);   /* RD_CALLTRACE: per-frame entry counts */
+void f3_native_trace_frame(void);
 void f3_native_set_filter(const uint32_t *only, unsigned n_only, const uint32_t *skip, unsigned n_skip);
 int  f3_native_verify_pending(void);   /* a verified call is still running in the interpreter */
 void f3_native_stats(f3_native_stats_t *out);

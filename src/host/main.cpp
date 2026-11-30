@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <condition_variable>
 #include <cstring>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -256,6 +257,7 @@ int main(int argc, char** argv) {
             else f3_native_profile_load_string(rd_native_profile_text);
             std::fprintf(stderr, "recompiled game code enabled%s\n", ver ? " (verify)" : "");
         } else std::fprintf(stderr, "interpreter mode (reference)\n");
+        if (std::getenv("RD_CALLTRACE")) f3_native_trace_enable(&M);   /* per-frame entry counts */
     }
 #endif
 
@@ -286,18 +288,37 @@ int main(int argc, char** argv) {
         }
         std::vector<uint32_t> mimg;
         if (!movie_dir.empty()) mimg.resize((size_t)F3V_WIDTH * F3V_HEIGHT * sc * sc);
-        // RD_RAMDUMP=prefix: Work RAM after every frame, one file per frame (debugging aid).
-        const char* ram_prefix = std::getenv("RD_RAMDUMP");
+        // RD_RAMDUMP="prefix[:from:to]": Work RAM after every frame in [from, to) (debugging aid).
+        std::string ram_prefix; int ram_from = 0, ram_to = INT32_MAX;
+        if (const char* e = std::getenv("RD_RAMDUMP")) {
+            std::string spec = e;
+            size_t c1 = spec.find(':');
+            if (c1 == std::string::npos) ram_prefix = spec;
+            else {
+                ram_prefix = spec.substr(0, c1);
+                size_t c2 = spec.find(':', c1 + 1);
+                ram_from = std::atoi(spec.c_str() + c1 + 1);
+                if (c2 != std::string::npos) ram_to = std::atoi(spec.c_str() + c2 + 1);
+            }
+        }
         std::vector<int16_t> wav; double aacc = 0;
         const bool bench = std::getenv("RD_BENCH") != nullptr;   // time f3v_render every frame at this scale
         std::vector<uint32_t> bimg; double bsum = 0, bmax = 0; int bn = 0;
         if (bench) bimg.resize((size_t)F3V_WIDTH * F3V_HEIGHT * sc * sc);
         rd_prof_on = std::getenv("RD_PROF") != nullptr;
+        // RD_PRESS_GAME=1: --press windows count the game's own frame counter (0x400142) instead
+        // of host frames, so a scripted run reproduces the same game phase whatever the boot cost.
+        const bool press_game = std::getenv("RD_PRESS_GAME") != nullptr;
+        auto press_clock = [&](int host_frame) -> int {
+            if (!press_game) return host_frame;
+            return (int)((M.wram[0x142] << 8) | M.wram[0x143]);
+        };
         const unsigned long long prof_t0 = rd_prof_now();
         for (int f = 0; f < n; f++) {
             M.in0 = 0xFFFF; M.in1 = 0xFFFF; M.coin_pins = 0xFE;
+            const int pclock = press_clock(f);
             for (auto& pr : presses) {
-                if (f < pr.a || f > pr.b) continue;
+                if (pclock < pr.a || pclock > pr.b) continue;
                 if (pr.k.in0_bit >= 0) { M.in0 &= (uint16_t)~(1u << pr.k.in0_bit); continue; }
                 if (pr.k.in1_bit >= 0) { M.in1 &= (uint16_t)~(1u << pr.k.in1_bit); continue; }
                 switch (pr.k.key) {
@@ -316,9 +337,9 @@ int main(int argc, char** argv) {
             }
             f3_run_frame(&M);
             SH.push(M.spr);
-            if (ram_prefix) {
+            if (!ram_prefix.empty() && f >= ram_from && f < ram_to) {
                 char name[1024];
-                std::snprintf(name, sizeof name, "%s_%05d.bin", ram_prefix, f);
+                std::snprintf(name, sizeof name, "%s_%05d.bin", ram_prefix.c_str(), f);
                 if (FILE* r = std::fopen(name, "wb")) { std::fwrite(M.wram, 1, sizeof M.wram, r); std::fclose(r); }
             }
             if (!movie_dir.empty() && f % movie_step == 0) {

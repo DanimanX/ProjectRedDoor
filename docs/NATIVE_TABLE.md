@@ -101,3 +101,29 @@ Consequences worth knowing:
   shifts the timeline far more; that mode is only useful for speed measurements.
 - `avg_cycles` is taken from the verify runs, so a routine that is rare during verification but common later gets a
   weakly supported cost. Re-measuring with longer, more varied input is the way to tighten it.
+
+## Why a "clean" routine can still be wrong
+
+The gate `0x0BF4B6` was in the shipped profile as clean: every call that ran natively matched the interpreter
+exactly (checked with `RD_VERIFY_ALL`, zero mismatches). It still broke the game, and the reason is the
+admission rule itself:
+
+- `--native-verify` compares only the calls that ran natively. A call that returns `-1` was counted as
+  "nothing to compare" and skipped, so a routine that bails is verified on a handful of samples at best.
+- `0x0BF4B6` is the object gate: it is reached four times in a whole thousand frames, always with a different
+  object state. The one call that mattered — the player object at the moment the stage installs it — was never
+  compared, and running it natively made the gate reject the object, which installed the "delayed" handler
+  `0x0BE43C` instead of `0x0BE400`. Its one-frame countdown then expired and the game jumped to the continue
+  prompt.
+
+Two changes follow from that:
+
+1. `f3_native_profile_save` and `tools/merge_profiles.py` mark a routine `dirty` when its translation bails on more
+   than 2 % of its calls (`BAIL_PERCENT_MAX`), and the profile files carry `calls`/`bails` columns so the merge can
+   apply the same rule.
+2. `0x0BF4B6` is written into `src/native/native_profile.tsv` as `dirty` on purpose. Re-verifying it does not make it
+   safe: the interesting call is rare and state-dependent, so the gate runs in the interpreter until the translation
+   is fixed at the source in Taitof3Decomp.
+
+The general lesson: a per-call comparison only proves the calls it saw. For a routine whose calls are rare and
+state-dependent, "clean" means "unproven", and the profile should say so.

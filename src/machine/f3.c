@@ -10,6 +10,41 @@
 
 static f3_machine_t *G;  /* Musashi callbacks are global */
 
+/* RD_WTRACE=prefix: log every Work RAM write as "gameclock,addr,value,writer" to prefix.csv.
+   The game clock is the word at 0x400142, so two runs that reach the same game state can be
+   compared write for write even when the host frame numbers differ. */
+static FILE *wtrace;
+static int wtrace_on = -1;
+static int wtrace_prev_clock, wtrace_phase;   /* the game clock restarts between phases */
+
+void f3_wtrace_byte(uint32_t a, uint8_t v, const char *writer) {
+    if (wtrace_on < 0) {
+        const char *e = getenv("RD_WTRACE");
+        wtrace_on = 0;
+        if (e) {
+            char name[1024];
+            snprintf(name, sizeof name, "%s.csv", e);
+            wtrace = fopen(name, "w");
+            if (wtrace) { fprintf(wtrace, "seq,clock,addr,value,writer\n"); wtrace_on = 1; }
+        }
+    }
+    if (!wtrace_on || !wtrace) return;
+    if (a < 0x400000u || a >= 0x440000u) return;
+    /* RD_WTRACE_ADDR="lo-hi" keeps the file small: only writes inside that window are logged. */
+    static uint32_t lo = 0, hi = 0xFFFFFFFFu;
+    static int ranged = -1;
+    if (ranged < 0) {
+        const char *e = getenv("RD_WTRACE_ADDR");
+        ranged = (uint32_t)(e && sscanf(e, "%x-%x", &lo, &hi) == 2);
+    }
+    if (ranged && (a < lo || a > hi)) return;
+    static unsigned long seq;
+    unsigned clock = (unsigned)((G->wram[0x142] << 8) | G->wram[0x143]);
+    if (clock + 4u < (unsigned)wtrace_prev_clock) wtrace_phase++;   /* counter restarted */
+    wtrace_prev_clock = (int)clock;
+    fprintf(wtrace, "%lu,%d.%u,%06X,%02X,%s\n", seq++, wtrace_phase, clock, a, v, writer);
+}
+
 /* RD_WATCH_RD="start-end" (hex): log reads in that range with the reading PC. Debug aid. */
 static uint32_t wrd_lo = 0xFFFFFFFFu, wrd_hi = 0;
 static int wrd_on = -1;
@@ -102,7 +137,17 @@ static void wr8(f3_machine_t *m, uint32_t a, uint8_t v) {
                 (unsigned)m68k_get_reg(NULL, M68K_REG_A7));
     if (a < 0x200000) return;
     if (m->mmio_hook && !f3_ram_ptr(m, a)) m->mmio_hook(a, v);
-    if (a >= 0x400000 && a < 0x440000) { m->wram[a & 0x1FFFF] = v; return; }
+    if (a >= 0x400000 && a < 0x440000) {
+        /* The interpreter's writes carry their own PC; the native layer logs its own (see
+           f3_native.c) and reaches the array through f3_ram_ptr, not through this function. */
+        if (wtrace_on || getenv("RD_WTRACE")) {
+            char w[16];
+            snprintf(w, sizeof w, "%06X", (unsigned)m68k_get_reg(NULL, M68K_REG_PC));
+            f3_wtrace_byte(a, v, w);
+        }
+        m->wram[a & 0x1FFFF] = v;
+        return;
+    }
     if (a >= 0x440000 && a < 0x448000) { m->pal[a - 0x440000] = v; return; }
     if (a >= 0x4A0000 && a < 0x4A0020) { io_write8(m, a, v); return; }
     if (a >= 0x4C0000 && a < 0x4C0004) {
@@ -285,10 +330,19 @@ void f3_run_frame(f3_machine_t *m) {
 #ifdef RD_NATIVE
     for (int g = 0; g < 4000 && f3_native_verify_pending(); g++) run_cycles(m, 500);   /* let a verified call finish before the IRQ */
 #endif
+    if (getenv("RD_TRACE_IRQ") && m->frame > 7990 && m->frame < 8060)
+        fprintf(stderr, "IRQ2 frame=%llu pc=%06X\n", (unsigned long long)m->frame, (unsigned)m68k_get_reg(NULL, M68K_REG_PC));
     m68k_set_irq(2);                                  /* vblank */
     ov = run_cycles(m, 10000 - ov);
     m->frame_overshoot = ov;
+    if (getenv("RD_TRACE_IRQ") && m->frame > 7990 && m->frame < 8060)
+        fprintf(stderr, "IRQ3 frame=%llu pc=%06X\n", (unsigned long long)m->frame, (unsigned)m68k_get_reg(NULL, M68K_REG_PC));
     m68k_set_irq(3);                                  /* video sync, ~10000 cycles later */
+#ifdef RD_NATIVE
+    f3_native_trace_frame();
+#endif
+    if (getenv("RD_TRACE_FRAME") && m->frame < 8200 && m->frame > 6280)
+        fprintf(stderr, "FRAME %llu cycles=%lld\n", (unsigned long long)m->frame, (long long)m->cycles_total);
     m->frame++;
 }
 

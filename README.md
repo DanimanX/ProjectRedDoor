@@ -194,13 +194,22 @@ environment, not the port: the same happens with ReplicantGaiden's binary on the
 - Native coverage is partial by design: only routines that matched the interpreter run as native C; the rest are
   interpreted (see `docs/NATIVE_TABLE.md` for the classes and the counts). With the shipped profile 562 of 1540 entries
   are hooked, covering 22.4 % of emulated cycles in attract mode.
-- **The stage ends the moment the player appears.** The sequence runs normally — character select, stage map, floor plan,
-  the mission-1 cutscene — and then, in the frame the `1P` marker appears (frame ~8045 of a run with coin at 4300 and
-  start at 6300), the game switches straight to `INSERT COIN TO CONTINUE` with a 20-second timer. The player object does
-  spawn and animate, so this is not a missing spawn. Nothing responds to input while the prompt is up: holding left and
-  holding right over frames 8050-8290 produce pixel-identical frames. It reproduces with `--interpreter`, so it is a
-  machine-level defect, not a recompilation mismatch. Reproduce with
-  `--press 5:4300-4306 --press 1:6300-6308`, and compare two runs that differ only in one direction being held.
+- **FIXED in 0.2.0: the stage no longer ends on entry.** The object gate `0x0BF4B6` ran as recompiled code and,
+  as a native call, rejected the player object: the actor was installed with the "delayed" handler `0x0BE43C` instead
+  of `0x0BE400`, its one-frame countdown expired and the game jumped to `INSERT COIN TO CONTINUE` with a 20 s timer.
+  `0x0BF4B6` is now forced to the interpreter (`dirty` in `src/native/native_profile.tsv`); the stage plays, the player
+  walks and shoots, and both of the scripts below survive it:
+  `--press 5:4300-4306 --press 1:6300-6308` and `--press 5:3400-3406 --press 1:5060-5068`.
+  The reason it escaped verification for so long is recorded below, because the lesson is about the method.
+- **A routine that matches on every compared call can still be wrong.** `--native-verify` only compares the calls that
+  ran natively, and it counted a `return -1` as "nothing to compare" instead of a rejection. `0x0BF4B6` was reached
+  four times in a whole run and was never sampled in the frame that mattered, so it looked clean. The verifier and
+  `tools/merge_profiles.py` now mark as `dirty` any routine whose translation bails on more than 2 % of its calls
+  (and the profile files carry `calls`/`bails` so the merge can apply the rule).
+- **Still open: a watchdog reset during play, native only.** About 1600 frames into the first stage the CPU stops
+  kicking the watchdog and the board reboots (`watchdog reset at frame 8206, pc 000007`), after which the attract
+  sequence restarts. The interpreter does not do this, so it is the recompilation again; it is the next defect to
+  chase and it is not caused by the gate above (removing that fix or the routine that bails once does not change it).
 - **The board's start-up settings check never passes.** The check at `0x006354` compares the rebuilt settings block with
   the 93C46 and resets the board when a rewritten word does not read back, so boot loops on the watchdog 5-6 times
   (frames ~322-1939, all at `pc=01016E`) before the game proceeds — including with an `eeprom.nv` from a previous
