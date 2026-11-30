@@ -9,6 +9,12 @@ own program, decompiled to C by [Taitof3Decomp](https://github.com/DanimanX/Tait
 Musashi 68EC020 interpreter that stays in place as the reference and the safety net. The machine, video, sound and
 packaging layers come from [ReplicantGaiden](https://github.com/DanimanX/ReplicantGaiden) (Darius Gaiden).
 
+<p align="center">
+  <img src="assets/projectreddoor-demo.gif" alt="ProjectRedDoor running: the attract montage, the title, character select, the stage map, the mission 1 briefing and the first frames of the stage" width="480">
+</p>
+<p align="center"><sub>Attract sequence and the opening of mission 1 — intro montage, title, character select, stage map,
+briefing, helicopter fly-in and the first frames of the stage. Recorded from the Linux build.</sub></p>
+
 > **You must own an original copy of the game.** ProjectRedDoor does not include *Elevator Action Returns*: supply your
 > own `elvactr.zip` (from your own board or a legally obtained dump). The recompiled routines are derived from that
 > game's program; do not redistribute them or the ROM. The program prints this notice at start-up.
@@ -147,6 +153,10 @@ the handhelds build and pass their tests in CI but have not been played on this 
 - Native coverage is partial by design: only routines that matched the interpreter run as native C; the rest are
   interpreted (see `docs/NATIVE_TABLE.md` for the classes and the counts). With the shipped profile 562 of 1540 entries
   are hooked, covering 22.4 % of emulated cycles in attract mode.
+- **The stage does not play out yet.** After the mission briefing the game shows the playfield for a few frames and then
+  drops to the "YOU LOST IN THE ELEVATOR" continue prompt (or straight to the score table in attract mode). It happens
+  with `--interpreter` too, so it is a machine-level defect — most likely the mission timer or the start-up state — not a
+  recompilation mismatch. The demo GIF above stops at that point for this reason. This is the first thing to fix.
 - Per-call cycle costs are averages, so the boot self-test finishes ~322 emulated frames later than under the
   interpreter and the attract timeline is offset accordingly; state beyond that offset is close to, but not proven
   identical to, the interpreter (see [Recompiled code](#recompiled-code)).

@@ -137,6 +137,58 @@ private:
     std::thread th_;                                   // declared last: starts after everything above is initialised
 };
 
+// Renderer inputs for the current machine state (the caller owns the sprite history).
+static f3v_inputs_t video_inputs(f3_machine_t& m, const uint8_t* sprites) {
+    f3v_inputs_t in = {};
+    in.tilemap = m.rs.tilemap; in.tilemap_hi = m.rs.tilemap_hi;
+    in.sprites = m.rs.sprites; in.sprites_hi = m.rs.sprites_hi;
+    in.pal = m.pal; in.spr = sprites; in.pf = m.pf; in.text = m.text; in.chr = m.chr;
+    in.line = m.line; in.pivot = m.pivot; in.ctrl = m.vc;
+    in.playfield_extend = kPlayfieldExtend;
+    return in;
+}
+
+// Writes one binary PPM (P6). Used by --headless and by the --movie frame dump.
+static bool write_ppm(const std::string& path, const std::vector<uint32_t>& img, int w, int h) {
+    FILE* o = std::fopen(path.c_str(), "wb");
+    if (!o) return false;
+    std::fprintf(o, "P6\n%d %d\n255\n", w, h);
+    for (uint32_t px : img) {
+        unsigned char c[3] = {(unsigned char)(px >> 24), (unsigned char)(px >> 16), (unsigned char)(px >> 8)};
+        std::fwrite(c, 1, 3, o);
+    }
+    std::fclose(o);
+    return true;
+}
+
+// A scripted input window. `in0_bit` / `in1_bit` name a single pad bit; -1 means the named
+// convenience key (coin, start, buttons, stick) is used instead.
+struct PressKey {
+    char key = 0;      // '5','1','2','z','x','c','v','u','d','l','r' or 0 for a raw bit
+    int in0_bit = -1;  // raw IN.0 bit when key == 0 and in1_bit < 0
+    int in1_bit = -1;  // raw IN.1 bit
+};
+
+// "KEY:FROM-TO". KEY is a convenience key or i<N> / j<N> for IN.0 / IN.1 bit N, so a test can
+// reach bits the keyboard layout does not expose (service, test, tilt, P3/P4).
+static bool parse_press(const char* spec, PressKey* key, int* from, int* to) {
+    const char* colon = std::strchr(spec, ':');
+    if (!colon) return false;
+    if (std::sscanf(colon + 1, "%d-%d", from, to) != 2) return false;
+    std::string name(spec, (size_t)(colon - spec));
+    if (name.size() >= 2 && (name[0] == 'i' || name[0] == 'j')) {
+        char* end = nullptr;
+        long bit = std::strtol(name.c_str() + 1, &end, 10);
+        if (!end || *end || bit < 0 || bit > 15) return false;
+        key->key = 0;
+        (name[0] == 'i' ? key->in0_bit : key->in1_bit) = (int)bit;
+        return true;
+    }
+    if (name.size() != 1) return false;
+    key->key = name[0];
+    return std::strchr("512zxcvlrud", key->key) != nullptr;
+}
+
 static std::string find_rom(const Settings& s, int argc, char** argv) {
     for (int i = 1; i < argc; i++)
         if (argv[i][0] != '-' && std::strstr(argv[i], ".zip")) return argv[i];
@@ -213,14 +265,27 @@ int main(int argc, char** argv) {
         int n = std::atoi(argv[i + 1]);
         int sc = (i + 3 < argc && argv[i + 3][0] != '-') ? std::atoi(argv[i + 3]) : 1;
         if (sc < 1 || sc > 4) sc = 1;
-        // --press KEY:from-to (frames); KEY = 5 coin, 1/2 start, u/d/l/r stick, z/x/c/v buttons
-        struct Press { char k; int a, b; };
+        // --press KEY:from-to (frames); KEY = 5 coin, 1/2 start, u/d/l/r stick, z/x/c/v buttons,
+        // or i<N>/j<N> for IN.0 / IN.1 bit N.
+        struct Press { PressKey k; int a, b; };
         std::vector<Press> presses;
         for (int j = 1; j + 1 < argc; j++) {
-            Press pr; if (std::strcmp(argv[j], "--press") == 0 && std::sscanf(argv[j + 1], "%c:%d-%d", &pr.k, &pr.a, &pr.b) == 3) presses.push_back(pr);
+            Press pr;
+            if (std::strcmp(argv[j], "--press") == 0 && parse_press(argv[j + 1], &pr.k, &pr.a, &pr.b)) presses.push_back(pr);
         }
         const char* wavpath = nullptr;
         for (int j = 1; j + 1 < argc; j++) if (std::strcmp(argv[j], "--wav") == 0) wavpath = argv[j + 1];
+        // --movie DIR[:STEP]: write DIR/f%05d.ppm every STEP-th emulated frame (1 = every frame).
+        std::string movie_dir;
+        int movie_step = 1;
+        for (int j = 1; j + 1 < argc; j++) if (std::strcmp(argv[j], "--movie") == 0) {
+            std::string spec = argv[j + 1];
+            size_t colon = spec.rfind(':');
+            if (colon != std::string::npos) { movie_step = std::max(1, std::atoi(spec.c_str() + colon + 1)); spec.resize(colon); }
+            movie_dir = spec;
+        }
+        std::vector<uint32_t> mimg;
+        if (!movie_dir.empty()) mimg.resize((size_t)F3V_WIDTH * F3V_HEIGHT * sc * sc);
         std::vector<int16_t> wav; double aacc = 0;
         const bool bench = std::getenv("RD_BENCH") != nullptr;   // time f3v_render every frame at this scale
         std::vector<uint32_t> bimg; double bsum = 0, bmax = 0; int bn = 0;
@@ -231,12 +296,16 @@ int main(int argc, char** argv) {
             M.in0 = 0xFFFF; M.in1 = 0xFFFF; M.coin_pins = 0xFE;
             for (auto& pr : presses) {
                 if (f < pr.a || f > pr.b) continue;
-                switch (pr.k) {
+                if (pr.k.in0_bit >= 0) { M.in0 &= (uint16_t)~(1u << pr.k.in0_bit); continue; }
+                if (pr.k.in1_bit >= 0) { M.in1 &= (uint16_t)~(1u << pr.k.in1_bit); continue; }
+                switch (pr.k.key) {
                 case '5': M.coin_pins &= (uint8_t)~0x10; break;
                 case '1': M.in0 &= (uint16_t)~(1u << 12); break;
                 case '2': M.in0 &= (uint16_t)~(1u << 13); break;
                 case 'z': M.in0 &= (uint16_t)~(1u << 0); break;
                 case 'x': M.in0 &= (uint16_t)~(1u << 1); break;
+                case 'c': M.in0 &= (uint16_t)~(1u << 2); break;
+                case 'v': M.in0 &= (uint16_t)~(1u << 3); break;
                 case 'u': M.in1 &= (uint16_t)~(1u << 0); break;
                 case 'd': M.in1 &= (uint16_t)~(1u << 1); break;
                 case 'l': M.in1 &= (uint16_t)~(1u << 2); break;
@@ -245,6 +314,16 @@ int main(int argc, char** argv) {
             }
             f3_run_frame(&M);
             SH.push(M.spr);
+            if (!movie_dir.empty() && f % movie_step == 0) {
+                f3v_inputs_t min = video_inputs(M, SH.lagged(sprite_lag()));
+                f3v_render(&min, mimg.data(), sc);
+                char name[1024];
+                std::snprintf(name, sizeof name, "%s/f%05d.ppm", movie_dir.c_str(), f);
+                if (!write_ppm(name, mimg, F3V_WIDTH * sc, F3V_HEIGHT * sc)) {
+                    std::perror(name);
+                    return 1;
+                }
+            }
             if (bench && f >= 300) {
                 f3v_inputs_t bin = {};
                 bin.tilemap = M.rs.tilemap; bin.tilemap_hi = M.rs.tilemap_hi; bin.sprites = M.rs.sprites; bin.sprites_hi = M.rs.sprites_hi;
@@ -286,17 +365,9 @@ int main(int argc, char** argv) {
         }
         if (bench && bn) std::fprintf(stderr, "render x%d: %d frames, avg %.2f ms, max %.2f ms\n", sc, bn, bsum / bn, bmax);
         std::vector<uint32_t> img((size_t)F3V_WIDTH * F3V_HEIGHT * sc * sc);
-        f3v_inputs_t in = {};
-        in.tilemap = M.rs.tilemap; in.tilemap_hi = M.rs.tilemap_hi;
-        in.sprites = M.rs.sprites; in.sprites_hi = M.rs.sprites_hi;
-        in.pal = M.pal; in.spr = SH.lagged(sprite_lag()); in.pf = M.pf; in.text = M.text; in.chr = M.chr;
-        in.line = M.line; in.pivot = M.pivot; in.ctrl = M.vc; in.playfield_extend = kPlayfieldExtend;
+        f3v_inputs_t in = video_inputs(M, SH.lagged(sprite_lag()));
         f3v_render(&in, img.data(), sc);
-        FILE* o = std::fopen(argv[i + 2], "wb");
-        if (!o) { std::perror("open output"); return 1; }
-        std::fprintf(o, "P6\n%d %d\n255\n", F3V_WIDTH * sc, F3V_HEIGHT * sc);
-        for (uint32_t px : img) { unsigned char c[3] = {(unsigned char)(px >> 24), (unsigned char)(px >> 16), (unsigned char)(px >> 8)}; std::fwrite(c, 1, 3, o); }
-        std::fclose(o);
+        if (!write_ppm(argv[i + 2], img, F3V_WIDTH * sc, F3V_HEIGHT * sc)) { std::perror(argv[i + 2]); return 1; }
 #ifdef RD_NATIVE
         if (native_report) f3_native_report(stdout);
         if (profile_out) f3_native_profile_save(profile_out);
@@ -444,7 +515,7 @@ int main(int argc, char** argv) {
     std::mutex smu;                                  // guards `as` and ph_emu, which the main thread reads for the log line
     avideo = new AsyncRender(M);
     // RD_PRESS="5:100-110,1:300-310,z:400-4000": scripted input by emulated frame number (device tests without a pad)
-    struct AutoPress { char k; int a, b; };
+    struct AutoPress { PressKey k; int a, b; };
     std::vector<AutoPress> autopress;
     if (const char* ap = std::getenv("RD_PRESS")) {
         std::string spec = ap; size_t pos = 0;
@@ -453,7 +524,7 @@ int main(int argc, char** argv) {
             std::string item = spec.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
             pos = c == std::string::npos ? spec.size() : c + 1;
             AutoPress pr;
-            if (std::sscanf(item.c_str(), "%c:%d-%d", &pr.k, &pr.a, &pr.b) == 3) autopress.push_back(pr);
+            if (parse_press(item.c_str(), &pr.k, &pr.a, &pr.b)) autopress.push_back(pr);
         }
     }
     std::thread emu_th([&] {
@@ -479,12 +550,16 @@ int main(int argc, char** argv) {
                 M.in0 = (uint16_t)iv; M.in1 = (uint16_t)(iv >> 16); M.coin_pins = (uint8_t)coin_a.load();
                 for (const AutoPress& pr : autopress) {
                     if ((int)M.frame < pr.a || (int)M.frame > pr.b) continue;
-                    switch (pr.k) {
+                    if (pr.k.in0_bit >= 0) { M.in0 &= (uint16_t)~(1u << pr.k.in0_bit); continue; }
+                    if (pr.k.in1_bit >= 0) { M.in1 &= (uint16_t)~(1u << pr.k.in1_bit); continue; }
+                    switch (pr.k.key) {
                     case '5': M.coin_pins &= (uint8_t)~0x10; break;
                     case '1': M.in0 &= (uint16_t)~(1u << 12); break;
                     case '2': M.in0 &= (uint16_t)~(1u << 13); break;
                     case 'z': M.in0 &= (uint16_t)~(1u << 0); break;
                     case 'x': M.in0 &= (uint16_t)~(1u << 1); break;
+                    case 'c': M.in0 &= (uint16_t)~(1u << 2); break;
+                    case 'v': M.in0 &= (uint16_t)~(1u << 3); break;
                     case 'u': M.in1 &= (uint16_t)~(1u << 0); break;
                     case 'd': M.in1 &= (uint16_t)~(1u << 1); break;
                     case 'l': M.in1 &= (uint16_t)~(1u << 2); break;
