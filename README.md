@@ -195,12 +195,12 @@ environment, not the port: the same happens with ReplicantGaiden's binary on the
   interpreted (see `docs/NATIVE_TABLE.md` for the classes and the counts). With the shipped profile 562 of 1540 entries
   are hooked, covering 22.4 % of emulated cycles in attract mode.
 - **The stage ends the moment the player appears.** The sequence runs normally — character select, stage map, floor plan,
-the mission-1 cutscene — and then, in the frame the `1P` marker appears (frame ~8045 of a run with coin at 4300 and
-start at 6300), the game switches straight to `INSERT COIN TO CONTINUE` with a 20-second timer. The player object does
-spawn and animate, so this is not a missing spawn. Nothing responds to input while the prompt is up: holding left and
-holding right over frames 8050-8290 produce pixel-identical frames. It reproduces with `--interpreter`, so it is a
-machine-level defect, not a recompilation mismatch. Reproduce with
-`--press 5:4300-4306 --press 1:6300-6308`, and compare two runs that differ only in one direction being held.
+  the mission-1 cutscene — and then, in the frame the `1P` marker appears (frame ~8045 of a run with coin at 4300 and
+  start at 6300), the game switches straight to `INSERT COIN TO CONTINUE` with a 20-second timer. The player object does
+  spawn and animate, so this is not a missing spawn. Nothing responds to input while the prompt is up: holding left and
+  holding right over frames 8050-8290 produce pixel-identical frames. It reproduces with `--interpreter`, so it is a
+  machine-level defect, not a recompilation mismatch. Reproduce with
+  `--press 5:4300-4306 --press 1:6300-6308`, and compare two runs that differ only in one direction being held.
 - **The board's start-up settings check never passes.** The check at `0x006354` compares the rebuilt settings block with
 the 93C46 and resets the board when a rewritten word does not read back, so boot loops on the watchdog 5-6 times
 (frames ~322-1939, all at `pc=01016E`) before the game proceeds — including with an `eeprom.nv` from a previous
