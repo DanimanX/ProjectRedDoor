@@ -159,7 +159,7 @@
 0B9F9A	clean	650	678	0	Ea 0x0B9F9A auto
 0B9FA6	clean	754	32	0	Ea 0x0B9FA6 auto
 0BC0BA	clean	200	13	0	Ea 0x0BC0BA auto
-0BD516	clean	103	1232	0	Ea 0x0BD516 auto
+0BD516	dirty	0	0	0	Ea 0x0BD516 auto   (map probe: native path jumps to 0x070010 and the CPU ends up in an exception storm)
 0BD790	clean	360	603	0	Ea 0x0BD790 auto
 0BD8A4	clean	820	915	0	Ea 0x0BD8A4 auto
 0BD8CE	clean	1027	933	0	Ea 0x0BD8CE auto

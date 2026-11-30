@@ -207,10 +207,12 @@ environment, not the port: the same happens with ReplicantGaiden's binary on the
   four times in a whole run and was never sampled in the frame that mattered, so it looked clean. The verifier and
   `tools/merge_profiles.py` now mark as `dirty` any routine whose translation bails on more than 2 % of its calls
   (and the profile files carry `calls`/`bails` so the merge can apply the rule).
-- **Still open: a watchdog reset during play, native only.** About 1600 frames into the first stage the CPU stops
-  kicking the watchdog and the board reboots (`watchdog reset at frame 8206, pc 000007`), after which the attract
-  sequence restarts. The interpreter does not do this, so it is the recompilation again; it is the next defect to
-  chase and it is not caused by the gate above (removing that fix or the routine that bails once does not change it).
+- **FIXED in 0.2.1: the reboot during play.** The map probe `0x0BD516` ran as recompiled code and, on one particular
+  position, returned a continuation that sent the CPU to `0x00070010`, a data address inside the program ROM. Every
+  instruction from there raised an exception, the address-error handler pushed another frame, and the stack walked
+  down over `0x401EF0`-`0x401F06` — the game's mode and event flags. The result was the reboot to the attract
+  sequence. The probe runs in the interpreter now; the stage plays for minutes with movement and fire, four runs out
+  of four, no reset.
 - **The board's start-up settings check never passes.** The check at `0x006354` compares the rebuilt settings block with
   the 93C46 and resets the board when a rewritten word does not read back, so boot loops on the watchdog 5-6 times
   (frames ~322-1939, all at `pc=01016E`) before the game proceeds — including with an `eeprom.nv` from a previous

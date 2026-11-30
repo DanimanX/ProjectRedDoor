@@ -422,6 +422,23 @@ static void rd_hook(unsigned pc) {
         return;
     }
     jn = 0;
+    /* RD_TRACE_CONT=1: log every native continuation outside the program ROM; RD_TRACE_CONT_ALL=1
+       logs every continuation in the frames named by RD_TRACE_CONT_FROM/TO, which is what catches
+       a jump to a data address inside the ROM. */
+    {
+        static int tcont = -1;
+        if (tcont < 0) tcont = getenv("RD_TRACE_CONT") != NULL;
+        static int tcont_all = -1; static long long from = 0, to = 0;
+        if (tcont_all < 0) {
+            tcont_all = getenv("RD_TRACE_CONT_ALL") != NULL;
+            if (const char *a = getenv("RD_TRACE_CONT_FROM")) from = atoll(a);
+            if (const char *b = getenv("RD_TRACE_CONT_TO")) to = atoll(b);
+        }
+        int in_win = tcont_all && G && (long long)G->frame >= from && (long long)G->frame <= to;
+        if ((tcont && newpc >= 0x200000u) || in_win)
+            fprintf(stderr, "CONT %06X -> %06X frame=%llu\n", e->addr, newpc,
+                    (unsigned long long)(G ? G->frame : 0));
+    }
     store_regs(&r, newpc, 1);   /* the translation leaves SR as the ROM does */
     if (st->avg_cycles) {
         m68k_modify_timeslice(-st->avg_cycles);
