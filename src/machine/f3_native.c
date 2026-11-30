@@ -431,8 +431,10 @@ static void rd_hook(unsigned pc) {
         static int tcont_all = -1; static long long from = 0, to = 0;
         if (tcont_all < 0) {
             tcont_all = getenv("RD_TRACE_CONT_ALL") != NULL;
-            if (const char *a = getenv("RD_TRACE_CONT_FROM")) from = atoll(a);
-            if (const char *b = getenv("RD_TRACE_CONT_TO")) to = atoll(b);
+            const char *a = getenv("RD_TRACE_CONT_FROM");
+            const char *b = getenv("RD_TRACE_CONT_TO");
+            if (a) from = atoll(a);
+            if (b) to = atoll(b);
         }
         int in_win = tcont_all && G && (long long)G->frame >= from && (long long)G->frame <= to;
         if ((tcont && newpc >= 0x200000u) || in_win)
