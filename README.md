@@ -147,8 +147,47 @@ GitHub Actions builds the same four targets the project started with:
 A version tag creates a GitHub release with the four packages. The PortMaster binary is built in an `ubuntu:18.04`
 container so it needs only glibc 2.17 and the firmware's SDL2 ≥ 2.0.12.
 
-**Tested here:** Linux x86-64 (build, tests, headless runs, verification passes) — nothing else yet. macOS, Windows and
-the handhelds build and pass their tests in CI but have not been played on this project's behalf.
+## Tested devices
+
+The arcade runs at `58.94 FPS` (100 % speed). The numbers below come from the `[..s] fps ...` lines the port writes to
+`log.txt` every 10 s: emulation fps, frames actually shown per second, and per-phase milliseconds (emulation, render,
+texture upload, present). "Emulation" is the game speed; "shown" is how many new frames reach the screen.
+
+### Real hardware (release 0.1.0, PortMaster package)
+
+| Device | CPU / GPU | Video driver, renderer | OS / session | Tested performance |
+|---|---|---|---|---|
+| **Anbernic RG34XX** | Allwinner H700 (4× Cortex-A53, 1.5 GHz) / ARM Mali-G31 MP2 | SDL 2, firmware `libSDL2`: video driver `mali`, `opengles2`, window 720×480; audio `alsa` (PulseAudio on PipeWire 1.4.6) | **Knulli** (Batocera 42, kernel 4.9.170), launched from the Ports menu and from a shell | **x1: 58.9–59.0 frames/s shown at 59.0 emulation fps** — full speed. Emulation 10.3–10.7 ms avg / 14.5–15.9 ms max, render 8.1–10.3 ms avg / 17.2 ms max, upload 1.1–1.4 ms, present 0.2–0.3 ms avg. Audio queue steady at 64–92 ms, 0 drops / 0 underruns after start-up. **x3: 14.1–15.7 frames/s shown** (render 58–66 ms avg, up to 104 ms): the CPU rasteriser is the limit, not the GPU. |
+
+Release install and verification: the `ProjectRedDoor-0.1.0-portmaster.zip` asset was downloaded on the console itself and
+its SHA-256 checked against the GitHub release digest (`5aa16c53…be82e`, match), then unpacked into
+`/userdata/roms/ports/` next to an `elvactr.zip`. The launcher (`ProjectRedDoor.sh`) starts the game on the panel.
+
+Details worth knowing on this hardware:
+
+| Measurement (RG34XX, x1) | Result |
+|---|---|
+| 3000 headless frames, recompiled code | 26 s |
+| 3000 headless frames, `--interpreter` | 25 s |
+| Port while EmulationStation is still drawing | 35.6 frames/s shown, `present` 26.0 ms avg |
+| Port with EmulationStation stopped or paused | 58.9 frames/s shown, `present` 0.2–0.3 ms avg |
+| Same console, ReplicantGaiden at x3 (for comparison) | 11.6–12.5 frames/s shown, render 74.7–79.5 ms |
+
+EmulationStation keeps the GPU and competes with the port's `present`: with it still drawing, `present` costs 26 ms and
+a third of the frames never reach the screen. With it stopped (`/etc/init.d/S31emulationstation stop`) or paused
+(`SIGSTOP`), `present` drops to 0.2–0.3 ms. Whether ES steps aside on its own when a port is started from its menu was
+**not** measured here — the runs above started the port by hand.
+
+**Audio over SSH.** A port started from a shell on this firmware needs `XDG_RUNTIME_DIR=/var/run` in the environment
+(EmulationStation exports it); without it ALSA reports `Host is down` and the port runs silent. This is the launcher
+environment, not the port: the same happens with ReplicantGaiden's binary on the same console.
+
+### Not tested yet
+
+- **Other handhelds and firmwares** (Powkiddy RGB30/ArkOS, TrimUI Smart Pro/spruce, ROCKNIX, muOS, …). ReplicantGaiden's
+  numbers for those devices are in its README; the host layer is the same, but nothing here has been verified on them.
+- **macOS and real Windows hardware**: both build and pass their tests in CI only.
+- **A frame-exact comparison against MAME on any device** (see [Verification](#verification)).
 
 ## Limitations
 
