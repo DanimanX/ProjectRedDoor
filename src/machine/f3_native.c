@@ -350,7 +350,8 @@ static void rd_hook(unsigned pc) {
         static int verify_all = -1, verify_from = 0;
         if (verify_all < 0) {
             verify_all = getenv("RD_VERIFY_ALL") != NULL;
-            if (const char *e = getenv("RD_VERIFY_FROM")) verify_from = atoi(e);
+            const char *from_env = getenv("RD_VERIFY_FROM");
+            if (from_env) verify_from = atoi(from_env);
         }
         /* RD_VERIFY_FROM=N: from frame N on, verify every call of every routine (the hot-call
            sampling would otherwise skip the rare call that matters). */
@@ -474,8 +475,9 @@ void f3_native_trace_enable(f3_machine_t *m) {
     snprintf(name, sizeof name, "%s.csv", path);
     trace_file = fopen(name, "w");
     if (trace_file) fprintf(trace_file, "frame,addr,count\n");
-    if (const char *pf = getenv("RD_PCTRACE_FRAME")) {
-        pc_trace_frame = atoll(pf);
+    const char *pc_frame_env = getenv("RD_PCTRACE_FRAME");
+    if (pc_frame_env) {
+        pc_trace_frame = atoll(pc_frame_env);
         snprintf(name, sizeof name, "%s.pc", path);
         pc_trace_file = fopen(name, "w");
         if (pc_trace_file) fprintf(pc_trace_file, "seq,pc,addr\n");
