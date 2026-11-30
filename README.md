@@ -194,13 +194,18 @@ environment, not the port: the same happens with ReplicantGaiden's binary on the
 - Native coverage is partial by design: only routines that matched the interpreter run as native C; the rest are
   interpreted (see `docs/NATIVE_TABLE.md` for the classes and the counts). With the shipped profile 562 of 1540 entries
   are hooked, covering 22.4 % of emulated cycles in attract mode.
-- **The stage does not play out yet.** After the mission briefing the game shows the playfield for about 14 frames and
-then switches to the "INSERT COIN TO CONTINUE" prompt with a 19-second timer (or straight to the score table in attract
-mode). While that window is open the player does not respond to input at all: holding left and holding right through
-frames 7000-7720 produce pixel-identical frames, and the player slot record at `0x4077BE` is never initialised (it holds
-`FFFF0000`, and the per-slot enable byte at `0x401EFB` stays `01`). It happens with `--interpreter` too, so it is a
-machine-level defect — not a recompilation mismatch. Reproduce it with
-`--press 5:4300-4306 --press 1:6300-6308`, then compare two runs that differ only in one direction being held.
+- **The stage ends the moment the player appears.** The sequence runs normally — character select, stage map, floor plan,
+the mission-1 cutscene — and then, in the frame the `1P` marker appears (frame ~8045 of a run with coin at 4300 and
+start at 6300), the game switches straight to `INSERT COIN TO CONTINUE` with a 20-second timer. The player object does
+spawn and animate, so this is not a missing spawn. Nothing responds to input while the prompt is up: holding left and
+holding right over frames 8050-8290 produce pixel-identical frames. It reproduces with `--interpreter`, so it is a
+machine-level defect, not a recompilation mismatch. Reproduce with
+`--press 5:4300-4306 --press 1:6300-6308`, and compare two runs that differ only in one direction being held.
+- **The board's start-up settings check never passes.** The check at `0x006354` compares the rebuilt settings block with
+the 93C46 and resets the board when a rewritten word does not read back, so boot loops on the watchdog 5-6 times
+(frames ~322-1939, all at `pc=01016E`) before the game proceeds — including with an `eeprom.nv` from a previous
+converged boot. The settings block itself ends up self-consistent (both checksums in `0x4001F0` sum to zero), so this is
+most likely the 93C46 ready/read-back timing in `src/machine/eeprom93c46.c` rather than the settings data. Open.
 - Per-call cycle costs are averages, so the boot self-test finishes ~322 emulated frames later than under the
   interpreter and the attract timeline is offset accordingly; state beyond that offset is close to, but not proven
   identical to, the interpreter (see [Recompiled code](#recompiled-code)).
