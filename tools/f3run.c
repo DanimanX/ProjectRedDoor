@@ -36,8 +36,9 @@ int main(int argc, char **argv) {
        so a debug run can replay a play-through in the interpreter. */
     struct press { int key, bit0, bit1, from, to; } pres[64];
     int npress = 0;
-    if (const char *pr = getenv("RD_PRESS")) {
-        const char *q = pr;
+    const char *press_spec = getenv("RD_PRESS");
+    if (press_spec) {
+        const char *q = press_spec;
         while (*q && npress < 64) {
             char name[8] = {0}; int from, to;
             const char *colon = strchr(q, ':');
