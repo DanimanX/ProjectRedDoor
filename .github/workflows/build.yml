@@ -1,0 +1,142 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04,     pkg: tar.gz }
+          - { name: linux-arm64,  os: ubuntu-24.04-arm, pkg: tar.gz }
+          - { name: windows-x64,  os: windows-latest,   pkg: zip }
+          - { name: macos-universal, os: macos-15,      pkg: zip }
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-latest' && 'msys2 {0}' || 'bash' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up MSYS2 (MinGW-w64)
+        if: matrix.os == 'windows-latest'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-python
+            git
+            zip
+
+      - name: Install Linux build dependencies
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config \
+            libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev libxrender-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libdecor-0-dev libdrm-dev libgbm-dev libgl1-mesa-dev libegl1-mesa-dev libudev-dev libdbus-1-dev
+
+      - name: Install macOS build dependencies
+        if: startsWith(matrix.os, 'macos')
+        run: brew install ninja
+
+      - name: Configure
+        run: |
+          EXTRA=""
+          if [ "${{ matrix.name }}" = "macos-universal" ]; then EXTRA="-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"; fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRD_FETCH_SDL=ON $EXTRA
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Build SDL2 handheld variant (arm64)
+        if: matrix.name == 'linux-arm64'
+        run: |
+          # Handhelds (Knulli/ArkOS/muOS on Mali) only have a working libSDL2; link it dynamically (soname libSDL2-2.0.so.0).
+          # Built in an ubuntu:18.04 container (glibc 2.27, static libstdc++) so it also runs on old firmwares such as
+          # ArkOS (glibc 2.30); a build on this runner would need glibc 2.38.
+          docker run --rm -v "$PWD":/src -w /src ubuntu:18.04 tools/build_handheld_legacy.sh
+          mkdir -p build-sdl2 && cp build-legacy/projectreddoor build-sdl2/projectreddoor
+
+      - name: Package
+        id: pkg
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          case "$GITHUB_REF" in refs/tags/*) ;; *) VER="dev-${GITHUB_SHA::7}" ;; esac
+          NAME="ProjectRedDoor-${VER#v}-${{ matrix.name }}"
+          mkdir -p "dist/$NAME"
+          EXE=build/projectreddoor; [ -f build/projectreddoor.exe ] && EXE=build/projectreddoor.exe
+          cp "$EXE" "dist/$NAME/"
+          if [ "${{ matrix.name }}" = "windows-x64" ]; then
+            # The .exe must only import DLLs that ship with Windows (no MinGW runtime DLLs).
+            objdump -p "$EXE" | grep 'DLL Name' | sort -u
+            if objdump -p "$EXE" | grep 'DLL Name' | grep -qiE 'lib(stdc|gcc|winpthread)|SDL'; then echo "non-system DLL import"; exit 1; fi
+          fi
+          cp README.md LICENSE THIRD_PARTY_LICENSES.md "dist/$NAME/"
+          cp -r docs "dist/$NAME/docs"
+          PM=""
+          if [ "${{ matrix.name }}" = "linux-arm64" ]; then
+            cp build-sdl2/projectreddoor "dist/$NAME/projectreddoor-sdl2"
+            tools/package_portmaster.sh build-sdl2/projectreddoor "$PWD/dist/pm"
+            mv dist/pm/ProjectRedDoor-portmaster.zip "dist/ProjectRedDoor-${VER#v}-portmaster.zip"
+            PM="dist/ProjectRedDoor-${VER#v}-portmaster.zip"
+          fi
+          echo "pm=$PM" >> "$GITHUB_OUTPUT"
+          cd dist
+          if [ "${{ matrix.pkg }}" = "zip" ]; then
+            if command -v zip >/dev/null; then zip -qr "$NAME.zip" "$NAME"; else cmake -E tar cf "$NAME.zip" --format=zip "$NAME"; fi
+            echo "file=dist/$NAME.zip" >> "$GITHUB_OUTPUT"
+          else
+            tar czf "$NAME.tar.gz" "$NAME"
+            echo "file=dist/$NAME.tar.gz" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            ${{ steps.pkg.outputs.file }}
+            ${{ steps.pkg.outputs.pm }}
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l artifacts
+          gh release create "$GITHUB_REF_NAME" artifacts/* \
+            --title "ProjectRedDoor $GITHUB_REF_NAME" \
+            --notes-file RELEASE_NOTES.md

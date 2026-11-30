@@ -1,0 +1,4 @@
+# gptokeyb is optional: ProjectRedDoor reads gamepads natively (Select+Start = menu, which has a Quit entry).
+# Only the shoulder buttons are mapped to keys here, nothing that duplicates a native pad button.
+l1 = 2
+r1 = escape

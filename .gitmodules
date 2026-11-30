@@ -1,0 +1,4 @@
+[submodule "external/Taitof3Decomp"]
+	path = external/Taitof3Decomp
+	url = https://github.com/DanimanX/Taitof3Decomp.git
+	branch = main
