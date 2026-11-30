@@ -202,10 +202,10 @@ environment, not the port: the same happens with ReplicantGaiden's binary on the
   machine-level defect, not a recompilation mismatch. Reproduce with
   `--press 5:4300-4306 --press 1:6300-6308`, and compare two runs that differ only in one direction being held.
 - **The board's start-up settings check never passes.** The check at `0x006354` compares the rebuilt settings block with
-the 93C46 and resets the board when a rewritten word does not read back, so boot loops on the watchdog 5-6 times
-(frames ~322-1939, all at `pc=01016E`) before the game proceeds — including with an `eeprom.nv` from a previous
-converged boot. The settings block itself ends up self-consistent (both checksums in `0x4001F0` sum to zero), so this is
-most likely the 93C46 ready/read-back timing in `src/machine/eeprom93c46.c` rather than the settings data. Open.
+  the 93C46 and resets the board when a rewritten word does not read back, so boot loops on the watchdog 5-6 times
+  (frames ~322-1939, all at `pc=01016E`) before the game proceeds — including with an `eeprom.nv` from a previous
+  converged boot. The settings block itself ends up self-consistent (both checksums in `0x4001F0` sum to zero), so this
+  is most likely the 93C46 ready/read-back timing in `src/machine/eeprom93c46.c` rather than the settings data. Open.
 - Per-call cycle costs are averages, so the boot self-test finishes ~322 emulated frames later than under the
   interpreter and the attract timeline is offset accordingly; state beyond that offset is close to, but not proven
   identical to, the interpreter (see [Recompiled code](#recompiled-code)).
