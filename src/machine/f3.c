@@ -5,9 +5,23 @@
 #include "f3_native.h"
 #endif
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static f3_machine_t *G;  /* Musashi callbacks are global */
+
+/* RD_WATCH_RD="start-end" (hex): log reads in that range with the reading PC. Debug aid. */
+static uint32_t wrd_lo = 0xFFFFFFFFu, wrd_hi = 0;
+static int wrd_on = -1;
+
+/* RD_WATCH="start-end" (hex): log every write in that range with the writing PC. Debug aid. */
+static uint32_t watch_lo = 0xFFFFFFFFu, watch_hi = 0;
+static int watch_on = -1;
+static void watch_init(void) {
+    const char *e = getenv("RD_WATCH");
+    watch_on = 0;
+    if (e && sscanf(e, "%x-%x", &watch_lo, &watch_hi) == 2) watch_on = 1;
+}
 uint8_t *f3_ram_ptr(f3_machine_t *m, uint32_t a);
 
 /* ---------------------------------------------------------------- I/O ports */
@@ -42,6 +56,7 @@ static void io_write8(f3_machine_t *m, uint32_t a, uint8_t v) {
     } else if (word == 0) {
         m->wd_enabled = 1;
         m->wd_left = 3LL * F3_CPU_HZ;   /* MAME default watchdog period: 3 s */
+        if (getenv("RD_TRACE_RESET")) fprintf(stderr, "watchdog kick at frame %llu\n", (unsigned long long)m->frame);
     }
 }
 
@@ -49,6 +64,11 @@ static void io_write8(f3_machine_t *m, uint32_t a, uint8_t v) {
 
 static uint8_t rd8(f3_machine_t *m, uint32_t a) {
     a &= 0xFFFFFF;
+    if (wrd_on < 0) { const char *e = getenv("RD_WATCH_RD"); wrd_on = 0;
+                      if (e && sscanf(e, "%x-%x", &wrd_lo, &wrd_hi) == 2) wrd_on = 1; }
+    if (wrd_on && a >= wrd_lo && a <= wrd_hi)
+        fprintf(stderr, "R %06X pc=%06X frame=%llu\n", a,
+                (unsigned)m68k_get_reg(NULL, M68K_REG_PC), (unsigned long long)m->frame);
     if (a < 0x200000) return m->rs.maincpu[a];
     if (a >= 0x400000 && a < 0x440000) return m->wram[a & 0x1FFFF];
     if (a >= 0x440000 && a < 0x448000) return m->pal[a - 0x440000];
@@ -66,12 +86,20 @@ static uint8_t rd8(f3_machine_t *m, uint32_t a) {
         if (m->snd.dpram_read8) return m->snd.dpram_read8(m->snd.ctx, a - 0xC00000);
         return m->dpram[a - 0xC00000];
     }
-    if (m->unmapped_log < 20) { m->unmapped_log++; fprintf(stderr, "f3: read unmapped %06X\n", a); }
+    if (m->unmapped_log < 20) {
+        m->unmapped_log++;
+        fprintf(stderr, "f3: read unmapped %06X pc=%06X\n", a, (unsigned)m68k_get_reg(NULL, M68K_REG_PC));
+    }
     return 0;
 }
 
 static void wr8(f3_machine_t *m, uint32_t a, uint8_t v) {
     a &= 0xFFFFFF;
+    if (watch_on < 0) watch_init();
+    if (watch_on && a >= watch_lo && a <= watch_hi)
+        fprintf(stderr, "W %06X=%02X pc=%06X frame=%llu a7=%08X\n", a, v,
+                (unsigned)m68k_get_reg(NULL, M68K_REG_PC), (unsigned long long)m->frame,
+                (unsigned)m68k_get_reg(NULL, M68K_REG_A7));
     if (a < 0x200000) return;
     if (m->mmio_hook && !f3_ram_ptr(m, a)) m->mmio_hook(a, v);
     if (a >= 0x400000 && a < 0x440000) { m->wram[a & 0x1FFFF] = v; return; }
@@ -225,7 +253,11 @@ static int run_cycles(f3_machine_t *m, int cycles) {
         if (m->break_pc && m68k_get_reg(NULL, M68K_REG_PC) == m->break_pc) { m->break_hit = 1; return 0; }
         cycles -= done;
         m->cycles_total += done;
-        if (m->wd_enabled && (m->wd_left -= done) <= 0) f3_soft_reset(m);
+        if (m->wd_enabled && (m->wd_left -= done) <= 0) {
+            if (getenv("RD_TRACE_RESET")) fprintf(stderr, "watchdog reset at frame %llu, pc %06x\n",
+                                                  (unsigned long long)m->frame, (unsigned)m68k_get_reg(NULL, M68K_REG_PC));
+            f3_soft_reset(m);
+        }
         rd_eeprom_advance(&m->eeprom, (uint32_t)((long long)done * 1000000000LL / RD_TIME_HZ));
         long long sc = (long long)done * EN_CPU_HZ + m->sound_cycle_carry;
         int scyc = (int)(sc / RD_TIME_HZ);

@@ -286,6 +286,8 @@ int main(int argc, char** argv) {
         }
         std::vector<uint32_t> mimg;
         if (!movie_dir.empty()) mimg.resize((size_t)F3V_WIDTH * F3V_HEIGHT * sc * sc);
+        // RD_RAMDUMP=prefix: Work RAM after every frame, one file per frame (debugging aid).
+        const char* ram_prefix = std::getenv("RD_RAMDUMP");
         std::vector<int16_t> wav; double aacc = 0;
         const bool bench = std::getenv("RD_BENCH") != nullptr;   // time f3v_render every frame at this scale
         std::vector<uint32_t> bimg; double bsum = 0, bmax = 0; int bn = 0;
@@ -314,6 +316,11 @@ int main(int argc, char** argv) {
             }
             f3_run_frame(&M);
             SH.push(M.spr);
+            if (ram_prefix) {
+                char name[1024];
+                std::snprintf(name, sizeof name, "%s_%05d.bin", ram_prefix, f);
+                if (FILE* r = std::fopen(name, "wb")) { std::fwrite(M.wram, 1, sizeof M.wram, r); std::fclose(r); }
+            }
             if (!movie_dir.empty() && f % movie_step == 0) {
                 f3v_inputs_t min = video_inputs(M, SH.lagged(sprite_lag()));
                 f3v_render(&min, mimg.data(), sc);

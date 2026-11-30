@@ -194,10 +194,13 @@ environment, not the port: the same happens with ReplicantGaiden's binary on the
 - Native coverage is partial by design: only routines that matched the interpreter run as native C; the rest are
   interpreted (see `docs/NATIVE_TABLE.md` for the classes and the counts). With the shipped profile 562 of 1540 entries
   are hooked, covering 22.4 % of emulated cycles in attract mode.
-- **The stage does not play out yet.** After the mission briefing the game shows the playfield for a few frames and then
-  drops to the "YOU LOST IN THE ELEVATOR" continue prompt (or straight to the score table in attract mode). It happens
-  with `--interpreter` too, so it is a machine-level defect — most likely the mission timer or the start-up state — not a
-  recompilation mismatch. The demo GIF above stops at that point for this reason. This is the first thing to fix.
+- **The stage does not play out yet.** After the mission briefing the game shows the playfield for about 14 frames and
+then switches to the "INSERT COIN TO CONTINUE" prompt with a 19-second timer (or straight to the score table in attract
+mode). While that window is open the player does not respond to input at all: holding left and holding right through
+frames 7000-7720 produce pixel-identical frames, and the player slot record at `0x4077BE` is never initialised (it holds
+`FFFF0000`, and the per-slot enable byte at `0x401EFB` stays `01`). It happens with `--interpreter` too, so it is a
+machine-level defect — not a recompilation mismatch. Reproduce it with
+`--press 5:4300-4306 --press 1:6300-6308`, then compare two runs that differ only in one direction being held.
 - Per-call cycle costs are averages, so the boot self-test finishes ~322 emulated frames later than under the
   interpreter and the attract timeline is offset accordingly; state beyond that offset is close to, but not proven
   identical to, the interpreter (see [Recompiled code](#recompiled-code)).
@@ -236,3 +239,15 @@ docs/PORTS.md          handhelds, renderer selection, PortMaster packaging
 
 Diagnostics: `--interpreter`, `--native-verify`, `--native-report`, `--native-profile FILE`, `--native-profile-out FILE`,
 `--native-only A,B`, `--native-skip A,B`; environment: `RD_SPRLAG`, `RD_RENDERER`, `RD_NATIVE_TRACE`.
+
+Debug aids used to chase the stage bug below (all off unless the variable is set):
+
+| Variable / flag | Effect |
+|---|---|
+| `--movie DIR[:STEP]` | Dump the rendered frame every STEP-th frames as PPM (the README GIF is made this way). |
+| `--press i<N>:A-B`, `--press j<N>:A-B` | Hold raw IN.0 / IN.1 bit N over a frame range (`c`/`v` also reach buttons 3/4). |
+| `RD_RAMDUMP=prefix` | Write Work RAM after every frame, `prefix_00000.bin` … |
+| `RD_WATCH=start-end` | Log every write in a RAM range with the writing PC and frame. |
+| `RD_WATCH_RD=start-end` | Log every read in a RAM range with the reading PC. |
+| `RD_TRACE_RESET=1` | Log watchdog kicks and any watchdog reset. |
+| `RD_PRESS` in `f3run` | Replay the same scripted input in the interpreter-only tool. |
