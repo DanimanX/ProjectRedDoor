@@ -9,6 +9,8 @@ own program, decompiled to C by [Taitof3Decomp](https://github.com/DanimanX/Tait
 Musashi 68EC020 interpreter that stays in place as the reference and the safety net. The machine, video, sound and
 packaging layers come from [ReplicantGaiden](https://github.com/DanimanX/ReplicantGaiden) (Darius Gaiden).
 
+Follow development and release news on X: **[@DanimanX](https://x.com/DanimanX)**.
+
 <p align="center">
   <img src="assets/projectreddoor-demo.gif" alt="ProjectRedDoor running: the attract montage, the title, character select, the stage map, the mission 1 briefing and the first frames of the stage" width="480">
 </p>
@@ -172,6 +174,11 @@ No ROMs and no ROM-derived code are included. You must supply your own legally d
 
 *"Elevator Action Returns"* and *"Taito F3"* are trademarks of Taito Corporation. This project is independent and not
 affiliated with Taito.
+
+## Contact
+
+News, test reports and questions: **[@DanimanX on X](https://x.com/DanimanX)** or
+[GitHub issues](https://github.com/DanimanX/ProjectRedDoor/issues).
 
 ## Licence
 
