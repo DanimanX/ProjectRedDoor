@@ -172,7 +172,7 @@ Details worth knowing on this hardware:
 | Port while EmulationStation is still drawing | 35.6 frames/s shown, `present` 26.0 ms avg |
 | Port with EmulationStation stopped or paused | 58.9 frames/s shown, `present` 0.2–0.3 ms avg |
 | Same console, ReplicantGaiden at x3 (for comparison) | 11.6–12.5 frames/s shown, render 74.7–79.5 ms |
-| 0.2.0, service menu → coin → start → stage (on screen) | 57.6–58.5 frames/s shown at 59.0 emulation fps, emulation 14.0 ms avg / 36.2 ms max, render 8.7–10.6 ms, upload 1.1 ms, present 0.2–0.3 ms, 1 bail in 14.7 M calls |
+| 0.2.1, service menu → coin → start → stage (on screen) | 57.6–58.5 frames/s shown at 59.0 emulation fps, emulation 15.9 ms avg / 27.9 ms max, render 11.9–12.1 ms, upload 1.1 ms, present 0.2–0.3 ms, 1 bail in 22.8 M calls; 190 s of continuous stage, no reboot, no unmapped reads |
 
 EmulationStation keeps the GPU and competes with the port's `present`: with it still drawing, `present` costs 26 ms and
 a third of the frames never reach the screen. With it stopped (`/etc/init.d/S31emulationstation stop`) or paused
