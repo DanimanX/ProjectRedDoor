@@ -219,16 +219,22 @@ static void verify_finish(void) {
     int bad = 0;
     char msg[2048]; size_t ml = 0;
     #define LOGF(...) do { if (ml < sizeof msg - 200) ml += (size_t)snprintf(msg + ml, sizeof msg - ml, __VA_ARGS__); } while (0)
+    static int verify_sr = -1;
+    if (verify_sr < 0) verify_sr = getenv("RD_VERIFY_SR") != NULL;
     for (int i = 0; i < 18; i++) {
         uint32_t mask = e->check_mask[i];
-        if (!mask) continue;
+        if (!mask) {
+            if (i < 16) mask = 0xFFFFFFFFu;
+            else if (i == 17 && verify_sr) mask = 0x000Fu;
+            else continue;
+        }
         uint32_t a, b;
         if (i < 8) { a = now.d[i]; b = V.post.d[i]; }
         else if (i < 16) { a = now.a[i - 8]; b = V.post.a[i - 8]; }
         else if (i == 16) { a = now.pc; b = V.post.pc; }
         else { a = now.sr; b = V.post.sr; }
         if (i == 15) { a = now.a[7]; b = V.post.a[7]; }
-        if ((a ^ b) & mask) { bad = 1; LOGF(" %s%d interp=%08x native=%08x;", i < 8 ? "D" : i < 15 ? "A" : "R", i < 8 ? i : i < 15 ? i - 8 : i, a, b); }
+        if ((a ^ b) & mask) { bad = 1; LOGF(" %s%d interp=%08x native=%08x;", i < 8 ? "D" : i < 15 ? "A" : i == 15 ? "SP" : i == 16 ? "PC" : "SR", i < 8 ? i : i < 15 ? i - 8 : 0, a, b); }
     }
     /* SP/PC for plain functions are always checked */
     if (e->kind == RD_KIND_FN && (now.a[7] != V.post.a[7])) { bad = 1; LOGF(" SP interp=%08x native=%08x;", now.a[7], V.post.a[7]); }
