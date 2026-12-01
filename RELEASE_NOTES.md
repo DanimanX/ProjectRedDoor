@@ -1,3 +1,15 @@
+## ProjectRedDoor 0.3.1 — fix continuous auto-fire on stage entry (`0x0BFF1A` and state predicates)
+
+**Fixed at the source in Taitof3Decomp:**
+
+- `Ea_0BFF1A` had `spl.b` inverted (`(v & 0x8000u) ? 0xFFFFu : 0x0000u` instead of `0x0000u : 0xFFFFu`), returning
+  "fire held" when the fire button (`A4+0x38`) was released (`0xFFFF`).
+- The `0x0BFB50` state-transition dispatcher calls predicate handlers via `jsr ([A3])` and branches directly on `Z`
+  (`beq $bfb46`). `0BFF10`, `0BFF1A`, `0BFF6C`, `0BFF74`, `0BFF7E`, `0BFF86`, `0C0080` (and `0C2948`, `0C296C`,
+  `0C29D8`) now update `r->sr` CCR flags on return.
+- `Ea_0C29AE` now scales `D0.w` by 2 (`tst.w $36(A4,D0.w*2)`).
+- Verified 11,528 calls across all 11 predicates with `RD_VERIFY=1 RD_VERIFY_ALL=1 RD_VERIFY_SR=1`: 0 mismatches.
+
 ## ProjectRedDoor 0.3.0 — root-cause CCR fix for `0x0BF4B6`, `0x0BD516` and 9 helpers
 
 **Fixed at the source in Taitof3Decomp:** `0x0BF4B6` (object gate) and `0x0BD516` (map probe) no longer need to be
