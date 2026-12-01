@@ -52,8 +52,11 @@ You need your own legally dumped MAME `elvactr.zip` (files are matched by CRC32,
 ./projectreddoor path/to/elvactr.zip     # or put elvactr.zip next to the binary / in roms/, or set rom= in settings.ini
 ```
 
-The first boot with an empty `eeprom.nv` runs the board's RAM test and settings rebuild; like the arcade board (and
-MAME), the watchdog can restart the machine once while the EEPROM is initialised.
+The first boot without an existing `eeprom.nv` (or with an empty one) runs the board's RAM test and settings rebuild:
+the ROM briefly shows `EEPROM ERROR` while formatting the blank 93C46 and can restart on the watchdog before entering
+attract mode (around 35–40 seconds on the first run; once it finishes and exits cleanly, `eeprom.nv` is saved and
+subsequent boots go straight to the game). Do not close the window during that first `EEPROM ERROR` screen, or the
+uninitialized `0xFF` image will be written to `eeprom.nv`.
 
 | Input | Keyboard | Gamepad |
 |---|---|---|
