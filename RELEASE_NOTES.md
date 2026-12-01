@@ -1,3 +1,12 @@
+## ProjectRedDoor 0.3.2 — fix turbo/stuttering forward & backward movement (`0C273C`, `0C2750`, `0C2776`, `0C2872`, `0C2ECC`)
+
+**Fixed at the source in Taitof3Decomp:**
+
+- `0x0C273C`, `0x0C2750`, `0x0C2776`, `0x0C2872`, and `0x0C2ECC` (called by the `0x0BFB50` state-transition
+  dispatcher while moving left/right) now update `r->sr` CCR flags on return so `beq $bfb46` sees the callee's `Z`
+  flag instead of stale `SR`.
+- Verified 2,870 calls with `RD_VERIFY=1 RD_VERIFY_ALL=1 RD_VERIFY_SR=1`: 0 mismatches.
+
 ## ProjectRedDoor 0.3.1 — fix continuous auto-fire on stage entry (`0x0BFF1A` and state predicates)
 
 **Fixed at the source in Taitof3Decomp:**
