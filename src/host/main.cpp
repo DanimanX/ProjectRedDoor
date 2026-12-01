@@ -337,7 +337,10 @@ int main(int argc, char** argv) {
             }
             f3_run_frame(&M);
             SH.push(M.spr);
-            if (!ram_prefix.empty() && f >= ram_from && f < ram_to) {
+            // RD_RAMDUMP_EVERY=N: keep only every N-th dump (small footprint on a handheld).
+            static int ram_every = 0;
+            if (!ram_every) { const char* e2 = std::getenv("RD_RAMDUMP_EVERY"); ram_every = e2 ? std::atoi(e2) : 1; }
+            if (!ram_prefix.empty() && f >= ram_from && f < ram_to && (ram_every <= 1 || f % ram_every == 0)) {
                 char name[1024];
                 std::snprintf(name, sizeof name, "%s_%05d.bin", ram_prefix.c_str(), f);
                 if (FILE* r = std::fopen(name, "wb")) { std::fwrite(M.wram, 1, sizeof M.wram, r); std::fclose(r); }
@@ -704,6 +707,18 @@ int main(int argc, char** argv) {
             hold(in0, bb + 2, b(SDL_GAMEPAD_BUTTON_WEST));  hold(in0, bb + 3, b(SDL_GAMEPAD_BUTTON_NORTH));
             hold(in0, 12 + (int)pi, b(SDL_GAMEPAD_BUTTON_START) && !b(SDL_GAMEPAD_BUTTON_BACK) && !back_used[pi]);
             if (!menu && SDL_GetTicksNS() < coin_until[pi]) coin &= (uint8_t)~(0x10 << pi);
+            if (std::getenv("RD_PAD_TRACE")) {
+                static Uint64 next;
+                const Uint64 t = SDL_GetTicksNS();
+                if (t >= next) {
+                    next = t + 1000000000ull;
+                    std::fprintf(stderr, "pad%zu lx=%6d ly=%6d dpad u%dd%dl%dr%d in0=%04x in1=%04x\n", pi,
+                                 ax(SDL_GAMEPAD_AXIS_LEFTX), ax(SDL_GAMEPAD_AXIS_LEFTY),
+                                 (int)b(SDL_GAMEPAD_BUTTON_DPAD_UP), (int)b(SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+                                 (int)b(SDL_GAMEPAD_BUTTON_DPAD_LEFT), (int)b(SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
+                                 in0, in1);
+                }
+            }
         }
         in_a.store((uint32_t)in0 | ((uint32_t)in1 << 16));
         coin_a.store((uint8_t)(coin & ~((!menu && ks[SDL_SCANCODE_5]) ? 0x10 : 0)));
