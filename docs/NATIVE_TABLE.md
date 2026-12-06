@@ -102,6 +102,13 @@ Consequences worth knowing:
 - `avg_cycles` is taken from the verify runs, so a routine that is rare during verification but common later gets a
   weakly supported cost. Re-measuring with longer, more varied input is the way to tighten it.
 
+## Sampling
+
+Verify mode compares the first 300 calls of a routine and then 1 in 256. `RD_VERIFY_RATE=N` changes that to 1 in N,
+`RD_VERIFY_FROM=FRAME` compares every call from a frame on and `RD_VERIFY_ALL=1` compares every call (both very slow).
+A verify call the interpreter never returns from (`VERIFY TIMEOUT`) and a routine that was called but never compared
+both count as not verified. The shipped profile only ever shrinks: a routine that was dirty in any run stays out.
+
 ## Why a "clean" routine can still be wrong
 
 The gate `0x0BF4B6` was in the shipped profile as clean: every call that ran natively matched the interpreter

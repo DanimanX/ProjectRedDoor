@@ -1,3 +1,20 @@
+## ProjectRedDoor 0.4.1 — no more reset after dying, tighter native profile
+
+A game could fall apart a short while into the stage (wild reads from `0x0A86A8`, emulation dropping to 25 fps) and
+end in the continue prompt and a restart. The profile of recompiled routines was the cause.
+
+- **52 routines leave the native profile** (407 → 355). They matched the interpreter in the original captures, which
+  were mostly boot and attract mode, and diverge under real play. They were found with 19 scripted `--native-verify`
+  games on a formatted EEPROM that include dying, the continue prompt and continuing. Recompiled code still covers
+  about 67 % of the emulated cycles.
+- **`0x0A4EE0` was listed as clean with zero compared calls** and blanked the attract mode once the EEPROM was
+  formatted. A routine that was never compared, or whose verify call times out, is now written as `dirty`, and the
+  profile loader ignores a `clean` entry with zero compared calls.
+- `RD_VERIFY_RATE=N` compares 1 call in N after the first 300 (default 256) for denser verify runs.
+- Taitof3Decomp submodule moved to `c4fb45a` (one elvactr change: `0x150E10` keeps D0's high word).
+
+The test games stay in the first screen of mission 1, so later stages can still hide routines with the same problem.
+
 ## ProjectRedDoor 0.4.0 — audio remaster, HD textures, scanlines, tabbed menu and a 16:9 bezel
 
 Host features brought over from ReplicantGaiden and adapted to Elevator Action Returns. The machine, the recompiled

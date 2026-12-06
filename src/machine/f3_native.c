@@ -320,7 +320,10 @@ static void rd_hook(unsigned pc) {
        it too. Its PCs are unrelated to the main CPU's routines, so it must never look anything up here. */
     if (en_musashi_active()) return;
     if (V.active) {
-        if (++V.steps > 4000000ull) { fprintf(stderr, "VERIFY TIMEOUT %06X\n", V.e->addr); G->mmio_hook = NULL; free(V.post_ram); V.post_ram = NULL; V.active = 0; return; }
+        if (++V.steps > 4000000ull) {
+            /* The interpreter never came back to the caller: the call could not be compared, so the routine is not
+               verified. Counted as a mismatch, which keeps it out of the profile. */
+            fprintf(stderr, "VERIFY TIMEOUT %06X\n", V.e->addr); est[V.ei].mism++; gst.mismatches++; G->mmio_hook = NULL; free(V.post_ram); V.post_ram = NULL; V.active = 0; return; }
         uint32_t sp = m68k_get_reg(NULL, M68K_REG_A7);
         int done = V.e->kind == RD_KIND_FN ? (pc == V.expect_pc && sp == V.post.a[7])
                                            : (pc == V.expect_pc);
@@ -363,7 +366,11 @@ static void rd_hook(unsigned pc) {
            sampling would otherwise skip the rare call that matters). */
         st->seen++;
         int focus = verify_from && G && (long long)G->frame >= verify_from;
-        if (!verify_all && !focus && st->seen > 300 && (st->seen & 255)) return;
+        /* RD_VERIFY_RATE=N: compare 1 call in N after the first 300 (default 256). A denser sample reaches the
+           state-dependent calls a short capture misses, at a proportional cost in run time. */
+        static unsigned verify_rate = 0;
+        if (!verify_rate) { const char *re = getenv("RD_VERIFY_RATE"); verify_rate = re && atoi(re) > 0 ? (unsigned)atoi(re) : 256u; }
+        if (!verify_all && !focus && st->seen > 300 && (st->seen % verify_rate)) return;
         ram_pack(pre_ram);
         if (trace) fprintf(stderr, "verify start %06X %s\n", e->addr, e->name);
         const f3_eeprom_t eep0 = G->eeprom;
@@ -554,7 +561,8 @@ int f3_native_profile_save(const char *path) {
         const estat_t *s = &est[i];
         if (!s->verified && !s->calls) continue;
         int bails_out = s->calls && (s->bail * 100ull > s->calls * BAIL_PERCENT_MAX);
-        const char *status = (s->mism || bails_out) ? "dirty" : "clean";
+        /* A routine that was called but never compared is not verified either. */
+        const char *status = (s->mism || bails_out || !s->verified) ? "dirty" : "clean";
         unsigned long long avg = s->verified ? s->cycles / s->verified : 0;
         fprintf(f, "%06X\t%s\t%llu\t%llu\t%llu\t%s\t%llu\t%llu\n", rd_native_table[i].addr, status,
                 avg, s->verified, s->mism, rd_native_table[i].name, s->calls, s->bail);
@@ -564,8 +572,9 @@ int f3_native_profile_save(const char *path) {
 }
 
 static void profile_apply_line(const char *line, uint8_t *listed, unsigned *nlines) {
-    unsigned addr; char status[16]; unsigned long long cyc;
-    if (line[0] == '#' || sscanf(line, "%x\t%15s\t%llu", &addr, status, &cyc) != 3) return;
+    unsigned addr; char status[16]; unsigned long long cyc, ver = 1;
+    if (line[0] == '#' || sscanf(line, "%x\t%15s\t%llu\t%llu", &addr, status, &cyc, &ver) < 3) return;
+    if (!ver) strcpy(status, "dirty");   /* "clean" with zero compared calls was never verified */
     for (unsigned i = 0; i < rd_native_count; i++) if (rd_native_table[i].addr == addr) {
         listed[i] = 1; (*nlines)++;
         if (!strcmp(status, "dirty")) est[i].dirty = 1;

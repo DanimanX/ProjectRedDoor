@@ -13,6 +13,7 @@ for path in sys.argv[2:]:
         f = l.rstrip('\n').split('\t')
         a, st, c, v, m = f[:5]
         v, m, c = int(v), int(m), int(c)
+        if st == 'dirty' and not m: m = 1   # dirty is sticky, also for hand-marked entries
         calls = int(f[6]) if len(f) > 6 else None
         bails = int(f[7]) if len(f) > 7 else 0
         o = acc.setdefault(a, [0, 0, 0, f[5] if len(f) > 5 else a, 0, 0])
@@ -22,5 +23,5 @@ with open(sys.argv[1], 'w') as f:
     f.write("# addr\tstatus\tavg_cycles\tverified\tmismatches\tname\n")
     for a, (v, m, cw, n, calls, bails) in sorted(acc.items()):
         bails_out = calls and bails * 100 > calls * BAIL_PERCENT_MAX
-        f.write(f"{a}\t{'dirty' if (m or bails_out) else 'clean'}\t{cw // v if v else 0}\t{v}\t{m}\t{n}\n")
+        f.write(f"{a}\t{'dirty' if (m or bails_out or not v) else 'clean'}\t{cw // v if v else 0}\t{v}\t{m}\t{n}\n")
 print(len(acc), "entries,", sum(1 for x in acc.values() if x[1] == 0), "clean by comparison")
