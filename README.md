@@ -12,10 +12,11 @@ packaging layers come from [ReplicantGaiden](https://github.com/DanimanX/Replica
 Follow development and release news on X: **[@DanimanX](https://x.com/DanimanX)**.
 
 <p align="center">
-  <img src="assets/projectreddoor-demo.gif" alt="ProjectRedDoor running: the attract montage, the title, character select, the stage map, the mission 1 briefing and the first frames of the stage" width="480">
+  <img src="assets/projectreddoor-demo.gif" alt="ProjectRedDoor 0.4.0 running with the 16:9 bezel: the mission 1 briefing and fly-in, the stage with the live agent panel, a bomb, the tabbed menu and the stage again with scanlines" width="852">
 </p>
-<p align="center"><sub>Attract sequence and the opening of mission 1 — intro montage, title, character select, stage map,
-briefing, helicopter fly-in and the first frames of the stage. Recorded from the Linux build.</sub></p>
+<p align="center"><sub>0.4.0 with the 16:9 bezel — mission 1 briefing and helicopter fly-in, the stage with the live
+controls and agent panel, a bomb, the tabbed menu (Video, Audio, Bezel, System) and the stage again with CRT scanlines
+switched on. Recorded from the Linux build's own window output (recompiled code, scripted input).</sub></p>
 
 > **You must own an original copy of the game.** ProjectRedDoor does not include *Elevator Action Returns*: supply your
 > own `elvactr.zip` (from your own board or a legally obtained dump). The recompiled routines are derived from that
@@ -296,6 +297,8 @@ Debug aids used to chase the stage bug below (all off unless the variable is set
 | `RD_RAMDUMP=prefix` | Write Work RAM after every frame, `prefix_00000.bin` … |
 | `--bezel-preview out.bmp [--with-menu]` | Draw the bezel with sample values on a software renderer and save it (no ROM needed). |
 | `RD_GAME_SHOT=out.bmp[:SECONDS]` | Save the window's output, bezel included, after SECONDS (default 10) and quit. |
+| `RD_REC=DIR:FROM:TO[:EVERY]` | Save every EVERY-th presented frame (default 4) between FROM and TO seconds as `DIR/r00000.bmp` …, then quit (the README GIF is made this way). |
+| `RD_KEYS=SEC:key,...` | Press host keys at wall-clock seconds (`esc q e up down left right enter`), to drive the menu in a recording. |
 | `RD_WATCH=start-end` | Log every write in a RAM range with the writing PC and frame. |
 | `RD_WATCH_RD=start-end` | Log every read in a RAM range with the reading PC. |
 | `RD_TRACE_RESET=1` | Log watchdog kicks and any watchdog reset. |

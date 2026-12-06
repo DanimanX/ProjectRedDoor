@@ -675,6 +675,25 @@ int main(int argc, char** argv) {
     while (running) {
         SDL_Event e;
         bool had_event = false;
+        if (const char* keys = std::getenv("RD_KEYS")) {   // dev aid: "SEC:key,..." presses host keys (esc q e up down left right enter)
+            static size_t done = 0;                         // by wall time, so the menu can be driven in recordings
+            const double t = (double)(SDL_GetTicksNS() - t_start) / 1e9;
+            size_t idx = 0;
+            for (const char* q = keys; *q; idx++) {
+                char name[16] = {0}; double at = 0; int used = 0;
+                if (std::sscanf(q, "%lf:%15[a-z]%n", &at, name, &used) < 2) break;
+                if (idx >= done && t >= at) {
+                    static const struct { const char* n; SDL_Keycode k; } kMap[] = {
+                        {"esc", SDLK_ESCAPE}, {"q", SDLK_Q}, {"e", SDLK_E}, {"up", SDLK_UP}, {"down", SDLK_DOWN},
+                        {"left", SDLK_LEFT}, {"right", SDLK_RIGHT}, {"enter", SDLK_RETURN} };
+                    for (const auto& m : kMap) if (!std::strcmp(m.n, name)) {
+                        SDL_Event ev{}; ev.type = SDL_EVENT_KEY_DOWN; RD_EV_KEY(ev) = m.k; SDL_PushEvent(&ev);
+                    }
+                    done = idx + 1;
+                }
+                q += used; if (*q == ',') q++;
+            }
+        }
         while (SDL_PollEvent(&e)) {
             had_event = true;
             if (e.type == SDL_EVENT_QUIT) running = false;
@@ -870,6 +889,18 @@ int main(int argc, char** argv) {
             if (shot_frames == 100) {
                 if (SDL_Surface* sf = SDL_RenderReadPixels(ren, nullptr)) { SDL_SaveBMP(sf, shot); SDL_DestroySurface(sf); }
                 running = false;
+            }
+        }
+        if (const char* rec = std::getenv("RD_REC")) {   // dev aid: "dir:from_s:to_s[:every]" saves the output as BMPs, then quits
+            static int rec_n = 0, rec_tick = 0;
+            char dir[512] = {0}; double from_s = 0, to_s = 10; int every = 4;
+            if (std::sscanf(rec, "%511[^:]:%lf:%lf:%d", dir, &from_s, &to_s, &every) >= 3) {
+                const double t = (double)(now - t_start) / 1e9;
+                if (t >= to_s) running = false;
+                else if (t >= from_s && rec_tick++ % SDL_max(1, every) == 0) {
+                    char name[600]; std::snprintf(name, sizeof name, "%s/r%05d.bmp", dir, rec_n++);
+                    if (SDL_Surface* sf = SDL_RenderReadPixels(ren, nullptr)) { SDL_SaveBMP(sf, name); SDL_DestroySurface(sf); }
+                }
             }
         }
         if (const char* shot = std::getenv("RD_GAME_SHOT")) {   // dev aid: "file.bmp[:seconds]" saves the output (bezel included) and quits
