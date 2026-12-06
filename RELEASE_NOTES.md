@@ -1,3 +1,23 @@
+## ProjectRedDoor 0.4.0 — audio remaster, HD textures, scanlines, tabbed menu and a 16:9 bezel
+
+Host features brought over from ReplicantGaiden and adapted to Elevator Action Returns. The machine, the recompiled
+code and the native profile are unchanged.
+
+- **Audio remaster** (on by default, *Audio* tab): DC blocker, 3-band EQ, exciter, bass-safe stereo widener, plate
+  reverb and a soft-knee compressor ahead of the soft limiter. *Original* keeps the previous path (boost, volume,
+  limiter) and the two crossfade over 20 ms. `--wav` is still the raw board mix.
+- **HD textures** (off by default, *Video* tab): native frame upscaled 2x–4x by a multi-threaded edge-directed filter.
+- **CRT scanlines**: off / subtle / strong.
+- **Tabbed menu**: Video, Audio, Bezel, System; Q / E or L1 / R1 change tab; fullscreen toggle and *Reset Defaults*.
+- **16:9 bezel** (on by default; draws nothing on a 4:3 output): live P1 controls, an agent panel per player
+  (character, lives, bombs, life bar, score), the credit counter, and two animated set pieces. The panels read the
+  game's Work RAM; the addresses and how each was checked are in `src/host/telemetry.h`:
+  credits `0x400090`, player blocks at `0x4077C0` (1P) and `0x40809C` (2P) with character `+0x4C`, lives `+0x4E`,
+  life `+0x50` (16.16), score `+0x5C`, bombs `+0x850`.
+- New `settings.ini` keys: `audio_remaster`, `hd_textures`, `bezel`, `bezel_controls`, `bezel_hud`, `scanlines`.
+  With the bezel on, a new window opens at 16:9 instead of 4:3.
+- Dev aids: `--bezel-preview out.bmp [--with-menu]`, `RD_GAME_SHOT=out.bmp[:SECONDS]`.
+
 ## ProjectRedDoor 0.3.2 — fix turbo/stuttering forward & backward movement (`0C273C`, `0C2750`, `0C2776`, `0C2872`, `0C2ECC`)
 
 **Fixed at the source in Taitof3Decomp:**

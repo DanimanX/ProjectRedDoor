@@ -1,4 +1,5 @@
 // ProjectRedDoor host: window, input, pacing, settings, in-game menu.
+#define RD_SDL_MAIN 1
 #include "sdl_compat.h"
 #include <algorithm>
 #include <atomic>
@@ -15,11 +16,16 @@
 extern "C" {
 #include "f3.h"
 #include "f3_video.h"
+#include "hd_upscale.h"
 #ifdef RD_NATIVE
 #include "f3_native.h"
 #endif
 }
 #include "settings.h"
+#include "audio_remaster.h"
+#include "telemetry.h"
+#include "bezel.h"
+#include "menu.h"
 #ifndef RD_VERSION
 #define RD_VERSION "dev"
 #endif
@@ -39,14 +45,7 @@ static void rd_thread_nice(int n) {
 static void rd_thread_nice(int) {}
 #endif
 
-// Soft limiter: linear up to 0.85 of full scale, then a tanh knee that approaches full scale without ever clipping.
-static inline int16_t rd_soft_limit(float x) {
-    const float t = 0.85f * 32767.0f, r = 32767.0f - t;
-    const float a = std::fabs(x);
-    if (a <= t) return (int16_t)std::lrint(x);
-    const float y = t + r * std::tanh((a - t) / r);
-    return (int16_t)std::lrint(x < 0 ? -y : y);
-}
+// The soft limiter lives in AudioRemaster::process(), for both the Original and the Remaster path.
 
 static f3_machine_t M;
 
@@ -84,14 +83,14 @@ public:
     AsyncRender(const f3_machine_t& m) : m_(m), th_([this] { run(); }) {}
     ~AsyncRender() { { std::lock_guard<std::mutex> l(mu_); quit_ = true; } cv_.notify_all(); th_.join(); }
     // Non-blocking: returns false (frame not rendered) while the previous one is still being drawn.
-    bool submit(const uint8_t* lagged_sprites, int scale) {
+    bool submit(const uint8_t* lagged_sprites, int scale, bool hd) {
         std::lock_guard<std::mutex> l(mu_);
         if (busy_) return false;
         std::memcpy(snap_.pal, m_.pal, sizeof snap_.pal); std::memcpy(snap_.spr, lagged_sprites, sizeof snap_.spr);
         std::memcpy(snap_.pf, m_.pf, sizeof snap_.pf); std::memcpy(snap_.text, m_.text, sizeof snap_.text);
         std::memcpy(snap_.chr, m_.chr, sizeof snap_.chr); std::memcpy(snap_.line, m_.line, sizeof snap_.line);
         std::memcpy(snap_.pivot, m_.pivot, sizeof snap_.pivot); std::memcpy(snap_.vc, m_.vc, sizeof snap_.vc);
-        scale_ = scale; busy_ = true; job_ = true;
+        scale_ = scale; hd_ = hd; busy_ = true; job_ = true;
         cv_.notify_all();
         return true;
     }
@@ -107,15 +106,17 @@ private:
     void run() {
         rd_thread_nice(5);                            // the renderer yields to emulation; its band threads inherit this
         std::vector<uint32_t> back;
+        std::vector<uint32_t> native1x((size_t)F3V_WIDTH * F3V_HEIGHT);
         for (;;) {
-            int scale;
+            int scale; bool hd;
             {
                 std::unique_lock<std::mutex> l(mu_);
                 cv_.wait(l, [this] { return job_ || quit_; });
                 if (quit_) return;
-                job_ = false; scale = scale_;
+                job_ = false; scale = scale_; hd = hd_;
             }
-            back.resize((size_t)F3V_WIDTH * F3V_HEIGHT * scale * scale);
+            const int eff_scale = hd ? std::max(scale, 2) : scale;
+            back.resize((size_t)F3V_WIDTH * F3V_HEIGHT * eff_scale * eff_scale);
             f3v_inputs_t in = {};
             in.tilemap = m_.rs.tilemap; in.tilemap_hi = m_.rs.tilemap_hi;
             in.sprites = m_.rs.sprites; in.sprites_hi = m_.rs.sprites_hi;
@@ -123,16 +124,21 @@ private:
             in.line = snap_.line; in.pivot = snap_.pivot; in.ctrl = snap_.vc;
             in.playfield_extend = kPlayfieldExtend;
             Uint64 t0 = SDL_GetTicksNS();
-            f3v_render(&in, back.data(), scale);       // snap_ is not touched by submit() while busy_
+            if (hd) {                                  // HD textures: native frame, then edge-directed upscale
+                f3v_render(&in, native1x.data(), 1);
+                rd_hd_upscale(native1x.data(), F3V_WIDTH, F3V_HEIGHT, back.data(), eff_scale);
+            } else {
+                f3v_render(&in, back.data(), eff_scale);   // snap_ is not touched by submit() while busy_
+            }
             double ms = (double)(SDL_GetTicksNS() - t0) / 1e6;
             std::lock_guard<std::mutex> l(mu_);
-            out_.swap(back); out_scale_ = scale; done_ = true; busy_ = false; last_ms_ = ms;
+            out_.swap(back); out_scale_ = eff_scale; done_ = true; busy_ = false; last_ms_ = ms;
         }
     }
     const f3_machine_t& m_;
     VideoSnap snap_{};
     std::mutex mu_; std::condition_variable cv_;
-    bool job_ = false, busy_ = false, done_ = false, quit_ = false;
+    bool job_ = false, busy_ = false, done_ = false, quit_ = false, hd_ = false;
     int scale_ = 1, out_scale_ = 1; double last_ms_ = 0;
     std::vector<uint32_t> out_;
     std::thread th_;                                   // declared last: starts after everything above is initialised
@@ -201,8 +207,6 @@ static std::string find_rom(const Settings& s, int argc, char** argv) {
     return "";
 }
 
-struct MenuItem { const char* name; };
-
 static const char* const kNotice =
     "ProjectRedDoor recompiles the game code of Elevator Action Returns. It does NOT include the game: you must own an original\n"
     "copy (the elvactr.zip ROM set from your own arcade board or a legally obtained dump) and supply it yourself.\n"
@@ -214,6 +218,35 @@ int main(int argc, char** argv) {
         std::printf("video driver: %s\nrender drivers:", SDL_GetCurrentVideoDriver());
         for (int k = 0; k < SDL_GetNumRenderDrivers(); k++) std::printf(" %s", SDL_GetRenderDriver(k));
         std::printf("\n");
+        return 0;
+    }
+    // --bezel-preview out.bmp [--with-menu]: draw the 16:9 bezel with sample telemetry on a software renderer and
+    // save it (dev aid and CI smoke test: needs no ROM and no display).
+    for (int i = 1; i + 1 < argc; i++) if (!std::strcmp(argv[i], "--bezel-preview")) {
+        const char* out_bmp = argv[i + 1];
+        bool show_menu = false;
+        for (int j = 1; j < argc; j++) if (!std::strcmp(argv[j], "--with-menu")) show_menu = true;
+        if (!SDL_Init(SDL_INIT_VIDEO)) { std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError()); return 1; }
+        SDL_Window* pw = SDL_CreateWindow("BezelPreview", 1280, 720, 0);
+        SDL_Renderer* pr = pw ? SDL_CreateRenderer(pw, "software") : nullptr;
+        if (!pr) { std::fprintf(stderr, "preview renderer failed: %s\n", SDL_GetError()); return 1; }
+        BezelRenderer bz;
+        BezelConfig bcfg; bcfg.scanlines = 1;
+        GameTelemetry tel;
+        tel.credits = 2;
+        tel.p[0].active = true; tel.p[0].character = 2; tel.p[0].lives = 2; tel.p[0].health = 2.0f; tel.p[0].health_max = 3.0f;
+        tel.p[0].bombs = 7; tel.p[0].score = 1300;
+        tel.p[1].active = true; tel.p[1].character = 1; tel.p[1].lives = 1; tel.p[1].health = 0.5f; tel.p[1].health_max = 2.5f;
+        tel.p[1].bombs = 10; tel.p[1].score = 900;
+        tel.right = true; tel.up = true; tel.btn_shot = true;
+        SDL_SetRenderDrawColor(pr, 4, 8, 18, 255); SDL_RenderClear(pr);
+        SDL_FRect gr = bz.compute_game_rect(1280, 720, bcfg);
+        SDL_SetRenderDrawColor(pr, 8, 16, 36, 255); SDL_RenderFillRect(pr, &gr);
+        bz.render(pr, 1280, 720, gr, tel, bcfg, 10.2f);
+        if (show_menu) { Settings mst; MenuUI mui; mui.tab = 1; mui.sel = 0; mui.render(pr, 1280, 720, mst, RD_VERSION); }
+        SDL_RenderPresent(pr);
+        if (SDL_Surface* sf = SDL_RenderReadPixels(pr, nullptr)) { SDL_SaveBMP(sf, out_bmp); SDL_DestroySurface(sf); }
+        bz.release(); SDL_DestroyRenderer(pr); SDL_DestroyWindow(pw); SDL_Quit();
         return 0;
     }
     Settings st;
@@ -423,7 +456,9 @@ int main(int argc, char** argv) {
     if (handheld) { st.fullscreen = true; if (renderer_pref == "auto") renderer_pref = "opengles2,vulkan,software"; }
     // Fullscreen from the start (not after the fact): on fbdev/Mali handhelds a window bigger than the panel makes every
     // swap pay for a scaled surface.
-    SDL_Window* win = SDL_CreateWindow("ProjectRedDoor " RD_VERSION, 320 * st.window_scale * 4 / 3 * 1, 240 * st.window_scale,
+    const int init_h = 240 * st.window_scale;
+    const int init_w = st.bezel ? (init_h * 16 / 9) : (320 * st.window_scale * 4 / 3);
+    SDL_Window* win = SDL_CreateWindow("ProjectRedDoor " RD_VERSION, init_w, init_h,
                                        SDL_WINDOW_RESIZABLE | (st.fullscreen ? RD_WINDOW_FULLSCREEN : 0));
     SDL_Renderer* ren = nullptr;
     if (win) {
@@ -458,14 +493,16 @@ int main(int argc, char** argv) {
 
     std::vector<SDL_Gamepad*> pads;
     int tex_scale = 0;
+    bool tex_hd = false;
     SDL_Texture* tex = nullptr;
     std::vector<uint32_t> pix;
     AsyncRender* avideo = nullptr;
-    bool menu = false; int sel = 0;
+    BezelRenderer bezel;
+    MenuUI menu_ui;
+    bool menu = false;
     bool running = true, paused = false;
     const double frame_ns = 1e9 / 58.94;
     double fps = 0; Uint64 fps_t = SDL_GetTicksNS();
-    const int NITEMS = 8;
     int notice_frames = 480;
     struct AudioStats {
         bool ctrl = true, started = false;
@@ -484,20 +521,10 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "audio: driver %s, rate control %s, target %.0f ms, cap %.0f ms\n",
                  SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?", as.ctrl ? "on" : "off", as.target_ms, as.cap_ms);
     auto menu_key = [&](SDL_Keycode k) {
-        if (k == SDLK_UP) sel = (sel + NITEMS - 1) % NITEMS;
-        if (k == SDLK_DOWN) sel = (sel + 1) % NITEMS;
-        int d = (k == SDLK_RIGHT) - (k == SDLK_LEFT);
-        if (d || k == SDLK_RETURN) {
-            if (!d) d = 1;
-            if (sel == 0) st.render_scale = (st.render_scale - 1 + d + 4) % 4 + 1;
-            if (sel == 1) st.aspect = (st.aspect + d + 3) % 3;
-            if (sel == 2) st.linear = !st.linear;
-            if (sel == 3) st.show_fps = !st.show_fps;
-            if (sel == 4) st.volume = SDL_clamp(st.volume + (k == SDLK_RETURN ? 0 : d * 10), 0, 100);
-            if (sel == 5) st.boost_db = SDL_clamp(st.boost_db + (k == SDLK_RETURN ? 0 : d * 3), 0, 24);
-            if (sel == 6) { st.save("settings.ini"); menu = false; }
-            if (sel == 7) { st.save("settings.ini"); running = false; }
-        }
+        MenuAction act = menu_ui.handle_key(k, st);
+        if (act.toggle_fullscreen) SDL_SetWindowFullscreen(win, st.fullscreen);
+        if (act.close_menu) menu = false;
+        if (act.quit_app) running = false;
     };
     // Gamepad menu: Select+Start toggles it (Guide is captured by Steam). Back alone = coin, but only on release and only if
     // it was not part of the combo, so opening the menu never inserts a coin; Start is masked while Back is held.
@@ -542,8 +569,10 @@ int main(int argc, char** argv) {
     // audio device (thread-safe) and AsyncRender (mutex). `M` and the sprite history belong to the emulation thread.
     std::atomic<uint32_t> in_a{0xFFFFFFFFu};          // in0 | in1 << 16 (active low), already masked while the menu is open
     std::atomic<int> coin_a{0xFE}, vol_a{st.volume}, boost_a{st.boost_db}, scale_a{st.render_scale}, ring_a{0}, fps_frames_a{0};
-    std::atomic<bool> emu_idle{false}, emu_quit{false}, resubmit_a{true};
+    std::atomic<bool> emu_idle{false}, emu_quit{false}, resubmit_a{true}, remaster_a{st.audio_remaster}, hd_a{st.hd_textures};
     std::mutex smu;                                  // guards `as` and ph_emu, which the main thread reads for the log line
+    std::mutex tel_mu;
+    GameTelemetry tel_shared, tel_emu;
     avideo = new AsyncRender(M);
     // RD_PRESS="5:100-110,1:300-310,z:400-4000": scripted input by emulated frame number (device tests without a pad)
     struct AutoPress { PressKey k; int a, b; };
@@ -560,6 +589,7 @@ int main(int argc, char** argv) {
     }
     std::thread emu_th([&] {
         rd_thread_nice(-8);
+        AudioRemaster remaster((int)EN_OUTPUT_HZ);
         Uint64 last = SDL_GetTicksNS();
         double acc = 0;
         bool pending = true;                          // a video snapshot still has to be handed to the render thread
@@ -598,15 +628,17 @@ int main(int argc, char** argv) {
                     }
                 }
                 f3_run_frame(&M); SH.push(M.spr); ran = true; fps_frames_a.fetch_add(1);
+                tel_emu.sample_wram(M.wram);
+                { std::lock_guard<std::mutex> tl(tel_mu); tel_shared = tel_emu; }
                 audio_acc += (double)(int)EN_OUTPUT_HZ / 58.94;
                 int want = (int)audio_acc; audio_acc -= want;
                 abuf.assign((size_t)want * 2, 0);
                 int got = f3_audio_render(&M, abuf.data(), want);
                 if (astream && got > 0) {
-                    // The Taito EN mix is quiet (peaks ~-21 dBFS, RMS ~-41 dBFS in play): apply the boost and the volume, then
-                    // a soft limiter so the loudest moments bend instead of clipping. Host output only: --wav stays raw.
+                    // The Taito EN mix is quiet (peaks ~-21 dBFS, RMS ~-41 dBFS in play): apply boost, volume,
+                    // optional Studio Remaster DSP chain (live-switchable), and soft limiter.
                     const float g = std::pow(10.0f, (float)boost_a.load() / 20.0f) * (float)vol_a.load() / 100.0f;
-                    for (int16_t& v : abuf) v = rd_soft_limit((float)v * g);
+                    remaster.process(abuf.data(), (size_t)got, remaster_a.load(), g);
                     const int queued = SDL_GetAudioStreamQueued(astream);      // bytes, 4 per stereo frame
                     const double q_ms = queued / 4.0 * 1000.0 / (double)(int)EN_OUTPUT_HZ;
                     std::lock_guard<std::mutex> l(smu);
@@ -625,14 +657,14 @@ int main(int argc, char** argv) {
                 }
                 // Hand the picture over after every frame, not once per loop pass: when a frame costs more than its period the
                 // thread emulates 2-3 in a row, and showing only the last would cut the displayed rate to a third.
-                pending = !avideo->submit(SH.lagged(sprite_lag()), scale_a.load());
+                pending = !avideo->submit(SH.lagged(sprite_lag()), scale_a.load(), hd_a.load());
             }
             if (ran) {
                 { std::lock_guard<std::mutex> l(smu); ph_emu.add((double)(SDL_GetTicksNS() - now) / 1e6); }
                 ring_a.store(f3_audio_pending(&M));
             }
             if (pending || resubmit_a.exchange(false))
-                pending = !avideo->submit(SH.lagged(sprite_lag()), scale_a.load());   // dropped (and retried) while the render thread is busy
+                pending = !avideo->submit(SH.lagged(sprite_lag()), scale_a.load(), hd_a.load());   // dropped (and retried) while the render thread is busy
             // Time left until the next frame is due: what is still in `acc` minus the time this iteration already spent.
             const double rem = frame_ns - acc - (double)(SDL_GetTicksNS() - now);
             SDL_DelayNS(rem > 2.0e6 ? (Uint64)(rem - 1.0e6) : (Uint64)2.0e5);
@@ -656,10 +688,11 @@ int main(int argc, char** argv) {
                 const int bi = RD_EV_BTN(e);
                 const int pi = pad_index(RD_EV_BTN_WHICH(e));
                 SDL_Gamepad* g = pi >= 0 ? pads[(size_t)pi] : nullptr;
-                if (down && bi == SDL_GAMEPAD_BUTTON_GUIDE) menu = !menu;
+                if (down && bi == SDL_GAMEPAD_BUTTON_GUIDE) { menu = !menu; if (menu) menu_ui.open(); }
                 if (g && down && (bi == SDL_GAMEPAD_BUTTON_START || bi == SDL_GAMEPAD_BUTTON_BACK) &&
                     SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_START) && SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_BACK)) {
                     menu = !menu;
+                    if (menu) menu_ui.open();
                     back_used[pi] = true;
                 }
                 if (g && !down && bi == SDL_GAMEPAD_BUTTON_BACK) {
@@ -671,13 +704,15 @@ int main(int argc, char** argv) {
                     else if (bi == SDL_GAMEPAD_BUTTON_DPAD_DOWN) menu_key(SDLK_DOWN);
                     else if (bi == SDL_GAMEPAD_BUTTON_DPAD_LEFT) menu_key(SDLK_LEFT);
                     else if (bi == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) menu_key(SDLK_RIGHT);
+                    else if (bi == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) menu_ui.prev_tab();
+                    else if (bi == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) menu_ui.next_tab();
                     else if (bi == SDL_GAMEPAD_BUTTON_SOUTH) menu_key(SDLK_RETURN);
                     else if (bi == SDL_GAMEPAD_BUTTON_EAST) menu = false;
                 }
             }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
                 SDL_Keycode k = RD_EV_KEY(e);
-                if (k == SDLK_ESCAPE || k == SDLK_TAB) menu = !menu;
+                if (k == SDLK_ESCAPE || k == SDLK_TAB) { menu = !menu; if (menu) menu_ui.open(); }
                 else if (k == SDLK_F11) { st.fullscreen = !st.fullscreen; SDL_SetWindowFullscreen(win, st.fullscreen); }
                 else if (k == SDLK_P) paused = !paused;
                 else if (menu) menu_key(k);
@@ -720,10 +755,13 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        const uint8_t coin_live = (uint8_t)(coin & ~((!menu && ks[SDL_SCANCODE_5]) ? 0x10 : 0));
         in_a.store((uint32_t)in0 | ((uint32_t)in1 << 16));
-        coin_a.store((uint8_t)(coin & ~((!menu && ks[SDL_SCANCODE_5]) ? 0x10 : 0)));
+        coin_a.store(coin_live);
         emu_idle.store(paused || menu);
         vol_a.store(st.volume); boost_a.store(st.boost_db);
+        remaster_a.store(st.audio_remaster);
+        hd_a.store(st.hd_textures);
 
         const Uint64 now = SDL_GetTicksNS();
         if (now - fps_t > 1000000000ull) { fps = fps_frames_a.exchange(0) * 1e9 / (double)(now - fps_t); fps_t = now; }
@@ -746,14 +784,19 @@ int main(int argc, char** argv) {
             as.sum_ms = 0; as.n = 0; as.min_ms = 1e9; as.max_ms = 0; as.drops = 0; as.underruns = 0; stat_t = now;
         }
 
-        if (tex_scale != st.render_scale) {
-            if (tex) SDL_DestroyTexture(tex);
-            tex_scale = st.render_scale;
-            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STREAMING,
-                                    F3V_WIDTH * tex_scale, F3V_HEIGHT * tex_scale);
-            { std::vector<uint32_t> blank((size_t)F3V_WIDTH * F3V_HEIGHT * tex_scale * tex_scale, 0); SDL_UpdateTexture(tex, nullptr, blank.data(), F3V_WIDTH * tex_scale * 4); }
-            scale_a.store(tex_scale);
-            resubmit_a.store(true);               // redraw at the new scale even if emulation is paused (menu)
+        const int want_tex_scale = st.hd_textures ? std::max(st.render_scale, 2) : st.render_scale;
+        if (tex_scale != want_tex_scale || tex_hd != st.hd_textures) {
+            if (tex_scale != want_tex_scale) {
+                if (tex) SDL_DestroyTexture(tex);
+                tex_scale = want_tex_scale;
+                tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STREAMING,
+                                        F3V_WIDTH * tex_scale, F3V_HEIGHT * tex_scale);
+                { std::vector<uint32_t> blank((size_t)F3V_WIDTH * F3V_HEIGHT * tex_scale * tex_scale, 0); SDL_UpdateTexture(tex, nullptr, blank.data(), F3V_WIDTH * tex_scale * 4); }
+            }
+            tex_hd = st.hd_textures;
+            scale_a.store(st.render_scale);
+            hd_a.store(st.hd_textures);
+            resubmit_a.store(true);               // redraw at the new scale/HD mode even if emulation is paused (menu)
         }
         bool got_new = false;
         {
@@ -773,19 +816,35 @@ int main(int argc, char** argv) {
         SDL_SetTextureScaleMode(tex, st.linear ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
-        int ww, wh; SDL_GetWindowSize(win, &ww, &wh);
-        float w = (float)ww, h = (float)wh;
-        float ar = st.aspect == 0 ? 4.0f / 3.0f : (float)(int)F3V_WIDTH / (float)(int)F3V_HEIGHT;
-        if (st.aspect == 2) ar = w / h;               // stretch
-        float dw = w, dh = w / ar;
-        if (dh > h) { dh = h; dw = h * ar; }
-        if (st.aspect == 1) {                          // integer scale
-            int k = (int)SDL_min(w / (float)(int)F3V_WIDTH, h / (float)(int)F3V_HEIGHT);
-            if (k >= 1) { dw = (float)((int)F3V_WIDTH * k); dh = (float)((int)F3V_HEIGHT * k); }
-        }
-        SDL_FRect dst{(w - dw) / 2, (h - dh) / 2, dw, dh};
-        SDL_RenderTexture(ren, tex, nullptr, &dst);
         int ow = 0, oh = 0; SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+        if (ow <= 0 || oh <= 0) SDL_GetWindowSize(win, &ow, &oh);
+        BezelConfig bcfg{ st.bezel, st.bezel_controls, st.bezel_hud, st.scanlines };
+        SDL_FRect dst{};
+        if (bezel.is_active(ow, oh, bcfg)) {
+            dst = bezel.compute_game_rect(ow, oh, bcfg);
+        } else {
+            float w = (float)ow, h = (float)oh;
+            float ar = st.aspect == 0 ? 4.0f / 3.0f : (float)(int)F3V_WIDTH / (float)(int)F3V_HEIGHT;
+            if (st.aspect == 2) ar = w / h;               // stretch
+            float dw = w, dh = w / ar;
+            if (dh > h) { dh = h; dw = h * ar; }
+            if (st.aspect == 1) {                          // integer scale
+                int k = (int)SDL_min(w / (float)(int)F3V_WIDTH, h / (float)(int)F3V_HEIGHT);
+                if (k >= 1) { dw = (float)((int)F3V_WIDTH * k); dh = (float)((int)F3V_HEIGHT * k); }
+            }
+            dst = SDL_FRect{(w - dw) / 2, (h - dh) / 2, dw, dh};
+        }
+        SDL_RenderTexture(ren, tex, nullptr, &dst);
+
+        // Scanlines, then the 16:9 bezel with the live controls and the agents' status read from the game's RAM
+        {
+            GameTelemetry tel_ui;
+            { std::lock_guard<std::mutex> tl(tel_mu); tel_ui = tel_shared; }
+            tel_ui.update_inputs(in0, in1, coin_live);
+            const float time_s = (float)((double)(now - t_start) / 1e9);
+            bezel.render(ren, ow, oh, dst, tel_ui, bcfg, time_s);
+        }
+
         // SDL's debug font is 8 px: scale every overlay with the real output size so text is readable at any resolution.
         const float ts = (float)SDL_max(1, oh / 360);
         if (notice_frames > 0) {   // first ~8 s: reminder that the user must own the original game
@@ -798,53 +857,27 @@ int main(int argc, char** argv) {
         if (st.show_fps) {
             SDL_SetRenderScale(ren, ts, ts);
             SDL_SetRenderDrawColor(ren, 255, 255, 0, 255);
-            SDL_RenderDebugTextFormat(ren, 4, 4, "%.1f fps %s", fps, renderer_name ? renderer_name : "");
+            SDL_RenderDebugTextFormat(ren, 4, 4, "%.1f fps %s%s%s", fps, renderer_name ? renderer_name : "",
+                                      st.hd_textures ? " HD" : "", st.audio_remaster ? " RMST" : "");
             SDL_SetRenderScale(ren, 1, 1);
         }
         if (menu) {
-            // Full-screen menu: opaque backdrop over the whole output, text scaled to fill the screen.
-            const int k = SDL_max(1, SDL_min(ow / 360, oh / 210));
-            const float lw = (float)ow / (float)k, lh = (float)oh / (float)k;     // logical size at scale k
-            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-            SDL_SetRenderDrawColor(ren, 6, 8, 20, 240);
-            SDL_FRect full{0, 0, (float)ow, (float)oh};
-            SDL_RenderFillRect(ren, &full);
-            SDL_SetRenderScale(ren, (float)k, (float)k);
-            static const char* aspects[] = {"4:3 original", "Integer", "Stretch"};
-            char line[8][80];
-            std::snprintf(line[0], 80, "Internal resolution  < %dx (%dx%d) >", st.render_scale, F3V_WIDTH * st.render_scale, F3V_HEIGHT * st.render_scale);
-            std::snprintf(line[1], 80, "Aspect  < %s >", aspects[st.aspect]);
-            std::snprintf(line[2], 80, "Filter  < %s >", st.linear ? "Bilinear" : "Nearest");
-            std::snprintf(line[3], 80, "FPS overlay  < %s >", st.show_fps ? "On" : "Off");
-            std::snprintf(line[4], 80, "Volume  < %d%% >", st.volume);
-            std::snprintf(line[5], 80, "Audio boost  < +%d dB >", st.boost_db);
-            std::snprintf(line[6], 80, "Save settings and close");
-            std::snprintf(line[7], 80, "Quit ProjectRedDoor");
-            auto centered = [&](float y, const char* t) { SDL_RenderDebugText(ren, (lw - 8.0f * (float)std::strlen(t)) / 2, y, t); };
-            char title[64]; std::snprintf(title, sizeof title, "ProjectRedDoor %s", RD_VERSION);
-            SDL_SetRenderDrawColor(ren, 255, 255, 255, 255);
-            centered(lh * 0.10f, title);
-            const float row = 18.0f, y0 = (lh - row * NITEMS) / 2;
-            for (int i = 0; i < NITEMS; i++) {
-                const float y = y0 + row * (float)i;
-                if (i == sel) {
-                    SDL_SetRenderDrawColor(ren, 70, 58, 10, 255);
-                    SDL_FRect hl{lw * 0.12f, y - 6, lw * 0.76f, 18};
-                    SDL_RenderFillRect(ren, &hl);
-                }
-                SDL_SetRenderDrawColor(ren, i == sel ? 255 : 175, i == sel ? 220 : 175, i == sel ? 60 : 175, 255);
-                centered(y, line[i]);
-            }
-            SDL_SetRenderDrawColor(ren, 140, 150, 170, 255);
-            centered(lh - 36, "Pad: D-pad move/change   A select   B close");
-            centered(lh - 24, "Keys: arrows, Enter, Esc   Select+Start: menu");
-            SDL_SetRenderScale(ren, 1, 1);
+            menu_ui.render(ren, ow, oh, st, RD_VERSION);
         }
         if (const char* shot = std::getenv("RD_MENU_SHOT")) {   // dev aid: open the menu, save a BMP of the output, quit
             static int shot_frames = 0;
             if (++shot_frames == 90) menu = true;
             if (shot_frames == 100) {
                 if (SDL_Surface* sf = SDL_RenderReadPixels(ren, nullptr)) { SDL_SaveBMP(sf, shot); SDL_DestroySurface(sf); }
+                running = false;
+            }
+        }
+        if (const char* shot = std::getenv("RD_GAME_SHOT")) {   // dev aid: "file.bmp[:seconds]" saves the output (bezel included) and quits
+            const char* colon = std::strrchr(shot, ':');
+            const double after_s = colon ? std::atof(colon + 1) : 10.0;
+            if ((double)(now - t_start) / 1e9 >= after_s) {
+                const std::string path = colon ? std::string(shot, (size_t)(colon - shot)) : std::string(shot);
+                if (SDL_Surface* sf = SDL_RenderReadPixels(ren, nullptr)) { SDL_SaveBMP(sf, path.c_str()); SDL_DestroySurface(sf); }
                 running = false;
             }
         }
@@ -861,6 +894,7 @@ int main(int argc, char** argv) {
     st.fullscreen = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0;
     st.save("settings.ini");
     f3_free(&M);
+    bezel.release();
     if (tex) SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
     return 0;

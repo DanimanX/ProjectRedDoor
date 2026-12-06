@@ -65,11 +65,37 @@ uninitialized `0xFF` image will be written to `eeprom.nv`.
 | Coin | 5 | Back (inserted on release, so Select+Start never adds a coin) |
 | Start | 1 (P1), 2 (P2) | Start |
 | Service / test | F1 / F2 | — |
-| Menu | Esc or Tab | **Select + Start** (Guide also works). In the menu: D-pad to move/change, A to select, B to close |
+| Menu | Esc or Tab; Q / E (or PgUp / PgDn) change tab | **Select + Start** (Guide also works). In the menu: D-pad to move/change, L1 / R1 change tab, A to select, B to close |
 | Pause / fullscreen | P / F11 | — |
 
 `settings.ini` keys: `rom`, `window_scale`, `render_scale` (1–4), `aspect` (0 = 4:3, 1 = integer, 2 = stretch),
-`linear`, `show_fps`, `fullscreen`, `volume`, `boost_db`, `renderer`.
+`linear`, `show_fps`, `fullscreen`, `volume`, `boost_db`, `audio_remaster`, `hd_textures`, `bezel`, `bezel_controls`,
+`bezel_hud`, `scanlines` (0 = off, 1 = subtle, 2 = strong), `renderer`.
+
+### Audio, video and bezel options (0.4.0)
+
+The menu has four tabs — **Video**, **Audio**, **Bezel**, **System** — and every option switches live.
+
+- **Audio remaster** (`audio_remaster`, on by default). A DSP chain on the Taito EN output: DC blocker, 3-band EQ,
+  high-frequency exciter, bass-safe mid/side widener, a short stereo plate reverb, and a soft-knee compressor into the
+  soft limiter. *Original* bypasses the chain (boost, volume and limiter only) with a 20 ms crossfade, so switching does
+  not click. `--wav` output is always the raw board mix.
+- **HD textures** (`hd_textures`, off by default). The frame is rendered at native 320×232 and upscaled 2x–4x by a
+  multi-threaded edge-directed (xBR-style) filter; the scale is `render_scale`, at least 2x. With it off,
+  `render_scale` re-rasterises the geometry as before.
+- **CRT scanlines** (`scanlines`): off, subtle or strong, one dark band per source line. Works with or without the bezel.
+- **16:9 bezel** (`bezel`, on by default). On an output of aspect 1.48 or wider the 4:3 picture takes ~94 % of the
+  height and the side panels show:
+  - *left:* the live P1 stick and buttons (`bezel_controls`), agent 1P, an animated elevator shaft;
+  - *right:* the credit counter, agent 2P, the red door.
+
+  Each agent panel (`bezel_hud`) shows the chosen character, lives, bombs, the life bar and the score, read every
+  frame from the game's Work RAM — the same values as the game's own HUD. On a 4:3 output (most handhelds) the bezel
+  draws nothing and `aspect` applies. With the bezel on, a new window opens at 16:9.
+
+The RAM addresses behind the agent panels are listed in `src/host/telemetry.h`; each one was found by diffing RAM dumps
+of scripted runs and checked against the HUD in the rendered frames. Game state that was not checked that way (mission
+number, doors left, special weapons) is not displayed.
 
 Headless mode (used by the tests below):
 `projectreddoor elvactr.zip --headless FRAMES out.ppm [SCALE] [--wav out.wav] [--press KEY:FROM-TO ...]`.
@@ -225,7 +251,8 @@ environment, not the port: the same happens with ReplicantGaiden's binary on the
   interpreter and the attract timeline is offset accordingly; state beyond that offset is close to, but not proven
   identical to, the interpreter (see [Recompiled code](#recompiled-code)).
 - No frame-exact MAME comparison for this game yet, and no handheld testing on real devices.
-- The menu is a minimal built-in one: no key rebinding, save states, CRT/xBRZ filters or HD asset packs.
+- No key rebinding, save states or HD asset packs. The HD option is a real-time upscale filter, not redrawn art.
+- The bezel's agent panels cover lives, life, bombs, score and credits only (see above).
 - Only the World set (`elvactr`, Ver 2.2O) is supported; the Japanese (`elvactrj`) and US (`elvact2u`) program ROMs are
   different programs and are not accepted.
 - No timing compensation: the machine paces itself at 58.94 Hz from the host clock.
@@ -267,6 +294,8 @@ Debug aids used to chase the stage bug below (all off unless the variable is set
 | `--movie DIR[:STEP]` | Dump the rendered frame every STEP-th frames as PPM (the README GIF is made this way). |
 | `--press i<N>:A-B`, `--press j<N>:A-B` | Hold raw IN.0 / IN.1 bit N over a frame range (`c`/`v` also reach buttons 3/4). |
 | `RD_RAMDUMP=prefix` | Write Work RAM after every frame, `prefix_00000.bin` … |
+| `--bezel-preview out.bmp [--with-menu]` | Draw the bezel with sample values on a software renderer and save it (no ROM needed). |
+| `RD_GAME_SHOT=out.bmp[:SECONDS]` | Save the window's output, bezel included, after SECONDS (default 10) and quit. |
 | `RD_WATCH=start-end` | Log every write in a RAM range with the writing PC and frame. |
 | `RD_WATCH_RD=start-end` | Log every read in a RAM range with the reading PC. |
 | `RD_TRACE_RESET=1` | Log watchdog kicks and any watchdog reset. |

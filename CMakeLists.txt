@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ProjectRedDoor VERSION 0.3.2 LANGUAGES C CXX)
+project(ProjectRedDoor VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
@@ -51,13 +51,17 @@ add_library(miniz STATIC third_party/miniz/miniz.c)
 target_include_directories(miniz PUBLIC third_party/miniz)
 target_compile_options(miniz PRIVATE -w)
 
-add_library(f3video STATIC src/video/f3_video.c)
+add_library(f3video STATIC src/video/f3_video.c src/video/hd_upscale.c)
 find_package(Threads REQUIRED)
 target_link_libraries(f3video PUBLIC Threads::Threads)
 target_include_directories(f3video PUBLIC src/video)
 target_compile_options(f3video PRIVATE -Wall -Wextra)
 
-add_executable(projectreddoor src/host/main.cpp)
+add_executable(projectreddoor
+  src/host/main.cpp
+  src/host/audio_remaster.cpp
+  src/host/bezel.cpp
+  src/host/menu.cpp)
 target_link_libraries(projectreddoor PRIVATE ${RD_SDL_TARGET} f3machine f3video)
 option(RD_STATIC_CXX "Link libstdc++/libgcc statically (handheld builds made on an old glibc)" OFF)
 if(RD_STATIC_CXX)
