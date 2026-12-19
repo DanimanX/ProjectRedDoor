@@ -144,7 +144,7 @@ static void wr8(f3_machine_t *m, uint32_t a, uint8_t v) {
            which made every Work RAM write cost more than the emulated instruction. */
         static int wtrace_env = -1;
         if (wtrace_env < 0) wtrace_env = getenv("RD_WTRACE") != NULL;
-        if (wtrace_env) {
+        if (wtrace_on || wtrace_env) {
             char w[16];
             snprintf(w, sizeof w, "%06X", (unsigned)m68k_get_reg(NULL, M68K_REG_PC));
             f3_wtrace_byte(a, v, w);
