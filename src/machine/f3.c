@@ -140,7 +140,11 @@ static void wr8(f3_machine_t *m, uint32_t a, uint8_t v) {
     if (a >= 0x400000 && a < 0x440000) {
         /* The interpreter's writes carry their own PC; the native layer logs its own (see
            f3_native.c) and reaches the array through f3_ram_ptr, not through this function. */
-        if (wtrace_on || getenv("RD_WTRACE")) {
+        /* getenv() once, not per byte: on Windows (UCRT) it takes a lock and scans the environment,
+           which made every Work RAM write cost more than the emulated instruction. */
+        static int wtrace_env = -1;
+        if (wtrace_env < 0) wtrace_env = getenv("RD_WTRACE") != NULL;
+        if (wtrace_env) {
             char w[16];
             snprintf(w, sizeof w, "%06X", (unsigned)m68k_get_reg(NULL, M68K_REG_PC));
             f3_wtrace_byte(a, v, w);

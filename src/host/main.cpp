@@ -346,8 +346,31 @@ int main(int argc, char** argv) {
             if (!press_game) return host_frame;
             return (int)((M.wram[0x142] << 8) | M.wram[0x143]);
         };
+        // RD_POKE="frame:addr:hexbytes[,...]" (debug aid): write bytes into Work RAM (0x400000..0x41FFFF) before
+        // the given host frame runs, e.g. RD_POKE=5400:401F04:0001 raises the mission-complete flag.
+        struct Poke { int f; uint32_t a; std::vector<uint8_t> v; };
+        std::vector<Poke> pokes;
+        if (const char* e = std::getenv("RD_POKE")) {
+            std::string all = e;
+            size_t s = 0;
+            while (s < all.size()) {
+                size_t c = all.find(',', s); if (c == std::string::npos) c = all.size();
+                std::string item = all.substr(s, c - s);
+                unsigned fr = 0, ad = 0; char hex[256] = {};
+                if (std::sscanf(item.c_str(), "%u:%x:%255s", &fr, &ad, hex) == 3) {
+                    Poke p; p.f = (int)fr; p.a = ad;
+                    for (size_t k = 0; hex[k] && hex[k + 1]; k += 2) { unsigned byte; std::sscanf(hex + k, "%2x", &byte); p.v.push_back((uint8_t)byte); }
+                    pokes.push_back(p);
+                }
+                s = c + 1;
+            }
+        }
         const unsigned long long prof_t0 = rd_prof_now();
         for (int f = 0; f < n; f++) {
+            for (auto& p : pokes) if (p.f == f) {
+                for (size_t k = 0; k < p.v.size(); k++) M.wram[(p.a + k) & 0x1FFFFu] = p.v[k];
+                std::fprintf(stderr, "poke frame %d: %06X <- %zu bytes\n", f, p.a, p.v.size());
+            }
             M.in0 = 0xFFFF; M.in1 = 0xFFFF; M.coin_pins = 0xFE;
             const int pclock = press_clock(f);
             for (auto& pr : presses) {
