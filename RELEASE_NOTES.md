@@ -1,3 +1,23 @@
+## ProjectRedDoor 0.4.3 — native ROM dialog and file picker
+
+- **Interactive ROM prompt & file picker (Closes #3):** When launched interactively on desktop (e.g. from Explorer or
+  a launcher) without `elvactr.zip`, ProjectRedDoor now shows a native SDL message box explaining that you must supply
+  your own legally obtained ROM and offers a file picker that validates the chosen `.zip` and saves the path to
+  `settings.ini`.
+- **Executable-relative ROM lookup:** Searches for `elvactr.zip` and `roms/elvactr.zip` next to the executable via
+  `SDL_GetBasePath()` in addition to the current working directory.
+- **Unchanged CLI/automated behavior:** `--headless`, `--handheld`, `--no-dialog`, `CI`, and `RD_NO_DIALOG=1` runs keep
+  the existing `stderr` message and exit code `1`.
+
+## ProjectRedDoor 0.4.2 — Mission 2 fix and Windows Work RAM speed
+
+- **Mission 2 loads again (PR #1):** Fixed `0x0C5778` stage clamp `cmp2` bounds (`0x0C5774`) and `0x0BD9C8` / `0x0BD9F2`
+  off-map probe exits in `Taitof3Decomp`, and moved three diverging routines (`0x0C80DE`, `0x0C7A40`, `0x0CE004`) out
+  of the native profile (verified across missions 1–7 and the ending).
+- **Windows speed fix (Fixes #2):** Cached `RD_WTRACE` in `src/machine/f3.c` instead of calling `getenv()` on every
+  Work RAM byte write (eliminating ~47 ms/frame overhead on Windows UCRT), while preserving programmatic `wtrace_on`.
+- Added `RD_POKE` debug aid for `--headless` runs.
+
 ## ProjectRedDoor 0.4.1 — no more reset after dying, tighter native profile
 
 A game could fall apart a short while into the stage (wild reads from `0x0A86A8`, emulation dropping to 25 fps) and
