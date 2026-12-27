@@ -196,15 +196,164 @@ static bool parse_press(const char* spec, PressKey* key, int* from, int* to) {
     return std::strchr("512zxcvlrud", key->key) != nullptr;
 }
 
+static bool file_exists(const std::string& p) {
+    if (p.empty()) return false;
+    FILE* f = std::fopen(p.c_str(), "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
+static std::string exe_dir() {
+#ifndef RD_SDL2
+    const char* base = SDL_GetBasePath();
+    return base ? std::string(base) : std::string();
+#else
+    char* base = SDL_GetBasePath();
+    if (!base) return "";
+    std::string out(base);
+    SDL_free(base);
+    return out;
+#endif
+}
+
 static std::string find_rom(const Settings& s, int argc, char** argv) {
     for (int i = 1; i < argc; i++)
         if (argv[i][0] != '-' && std::strstr(argv[i], ".zip")) return argv[i];
-    if (!s.rom.empty()) return s.rom;
+    if (!s.rom.empty() && file_exists(s.rom)) return s.rom;
     for (const char* p : {"elvactr.zip", "roms/elvactr.zip"}) {
-        FILE* f = std::fopen(p, "rb");
-        if (f) { std::fclose(f); return p; }
+        if (file_exists(p)) return p;
+    }
+    const std::string base = exe_dir();
+    if (!base.empty()) {
+        for (const char* p : {"elvactr.zip", "roms/elvactr.zip"}) {
+            std::string full = base + p;
+            if (file_exists(full)) return full;
+        }
     }
     return "";
+}
+
+static bool can_show_dialog(int argc, char** argv) {
+    for (int i = 1; i < argc; i++) {
+        if (!std::strcmp(argv[i], "--headless") || !std::strcmp(argv[i], "--no-dialog") ||
+            !std::strcmp(argv[i], "--handheld"))
+            return false;
+    }
+    if (const char* e = std::getenv("RD_NO_DIALOG"); e && *e && std::strcmp(e, "0") != 0) return false;
+    if (const char* e = std::getenv("CI"); e && *e && std::strcmp(e, "0") != 0) return false;
+    if (const char* v = std::getenv("SDL_VIDEODRIVER")) {
+        if (!std::strcmp(v, "dummy") || !std::strcmp(v, "offscreen")) return false;
+    }
+    return true;
+}
+
+#ifndef RD_SDL2
+enum class RomPickResult { Picked, Cancelled, Error };
+
+struct RomPickState {
+    std::mutex mu;
+    std::atomic<bool> done{false};
+    std::string path;
+    bool error = false;
+};
+
+static void SDLCALL on_rom_picked(void* userdata, const char* const* filelist, int /*filter*/) {
+    auto* st = static_cast<RomPickState*>(userdata);
+    {
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (!filelist) st->error = true;
+        else if (filelist[0] && filelist[0][0]) st->path = filelist[0];
+    }
+    st->done.store(true, std::memory_order_release);
+}
+
+static RomPickResult pick_rom_file(std::string& out_path, const std::string& default_dir) {
+    static const SDL_DialogFileFilter filters[] = {
+        {"Elevator Action Returns ROM (*.zip)", "zip"},
+        {"All files", "*"},
+    };
+    RomPickState state;
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, (void*)filters);
+    SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 2);
+    SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, false);
+    SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Select elvactr.zip ROM");
+    SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_ACCEPT_STRING, "Select ROM");
+    if (!default_dir.empty())
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, default_dir.c_str());
+    SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, on_rom_picked, &state, props);
+    SDL_DestroyProperties(props);
+    while (!state.done.load(std::memory_order_acquire)) {
+        SDL_PumpEvents();
+        SDL_Delay(15);
+    }
+    std::lock_guard<std::mutex> lk(state.mu);
+    if (state.error) return RomPickResult::Error;
+    if (state.path.empty()) return RomPickResult::Cancelled;
+    out_path = state.path;
+    return RomPickResult::Picked;
+}
+#endif
+
+// Interactive missing/invalid ROM prompt for desktop launches (e.g. Explorer or launchers like RecompLauncher).
+// Returns: 1 = ROM loaded into M (caller continues), 0 = user dismissed/cancelled cleanly, -1 = no dialog available.
+static int prompt_for_rom(f3_machine_t& m, Settings& st, std::string& rom, const std::string& initial_error) {
+    const std::string instructions =
+        "ProjectRedDoor does not include any copyrighted game assets.\n"
+        "You must supply your own legally obtained elvactr.zip ROM set.\n\n"
+        "Place elvactr.zip next to the executable, inside a roms/ folder, "
+        "or select it now (the path will be saved to settings.ini).";
+    std::string detail = initial_error;
+#ifndef RD_SDL2
+    if (!SDL_Init(SDL_INIT_VIDEO)) return -1;
+    for (;;) {
+        const bool had_error = !detail.empty();
+        const std::string msg = had_error
+            ? ("Could not load ROM:\n" + detail + "\n\n" + instructions)
+            : ("Elevator Action Returns ROM (elvactr.zip) was not found.\n\n" + instructions);
+        const SDL_MessageBoxButtonData buttons[2] = {
+            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Quit"},
+            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, had_error ? "Select Another..." : "Select elvactr.zip..."},
+        };
+        SDL_MessageBoxData mb{};
+        mb.flags = had_error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_WARNING;
+        mb.window = nullptr;
+        mb.title = "ProjectRedDoor — ROM Required";
+        mb.message = msg.c_str();
+        mb.numbuttons = 2;
+        mb.buttons = buttons;
+        int btn = 0;
+        if (!SDL_ShowMessageBox(&mb, &btn)) { SDL_Quit(); return -1; }
+        if (btn != 1) { SDL_Quit(); return 0; }
+        std::string picked;
+        RomPickResult res = pick_rom_file(picked, exe_dir());
+        if (res == RomPickResult::Cancelled) { SDL_Quit(); return 0; }
+        if (res == RomPickResult::Error) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "ProjectRedDoor — ROM Required",
+                                     ("File picker is unavailable on this system.\n\n" + instructions).c_str(), nullptr);
+            SDL_Quit();
+            return 0;
+        }
+        char err[256];
+        if (f3_init(&m, picked.c_str(), err, sizeof err) == 0) {
+            rom = picked;
+            st.rom = rom;
+            st.save("settings.ini");
+            SDL_Quit();
+            return 1;
+        }
+        std::fprintf(stderr, "ProjectRedDoor: %s\n", err);
+        detail = err;
+    }
+#else
+    (void)m; (void)st; (void)rom;
+    const std::string msg = detail.empty()
+        ? ("Elevator Action Returns ROM (elvactr.zip) was not found.\n\n" + instructions)
+        : ("Could not load ROM:\n" + detail + "\n\n" + instructions);
+    return SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "ProjectRedDoor — ROM Required",
+                                    msg.c_str(), nullptr) == 0 ? 0 : -1;
+#endif
 }
 
 static const char* const kNotice =
@@ -253,16 +402,25 @@ int main(int argc, char** argv) {
     st.load("settings.ini");
     std::fprintf(stderr, "%s", kNotice);
     std::string rom = find_rom(st, argc, argv);
+    bool rom_loaded = false;
+    std::string rom_err;
     if (rom.empty()) {
         std::fprintf(stderr, "ProjectRedDoor: ROM not found. Put your elvactr.zip next to the executable, "
                              "in roms/, or pass it as an argument (or rom= in settings.ini).\n"
                              "You need your own original copy of the game; it is not provided.\n");
-        return 1;
+    } else {
+        char err[256];
+        if (f3_init(&M, rom.c_str(), err, sizeof err) == 0) {
+            rom_loaded = true;
+        } else {
+            std::fprintf(stderr, "ProjectRedDoor: %s\n", err);
+            rom_err = err;
+        }
     }
-    char err[256];
-    if (f3_init(&M, rom.c_str(), err, sizeof err)) {
-        std::fprintf(stderr, "ProjectRedDoor: %s\n", err);
-        return 1;
+    if (!rom_loaded) {
+        if (!can_show_dialog(argc, argv)) return 1;
+        const int pr = prompt_for_rom(M, st, rom, rom_err);
+        if (pr <= 0) return pr == 0 ? 0 : 1;
     }
     f3_eeprom_load(&M, "eeprom.nv");
 #ifdef RD_NATIVE
